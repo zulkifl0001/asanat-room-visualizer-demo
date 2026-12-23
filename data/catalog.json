@@ -1,0 +1,58 @@
+{
+  "products": [
+    {
+      "id": "rug-red",
+      "mode": "rug",
+      "name": "Anatolian Red 160x230",
+      "nameTr": "Anadolu Kırmızı 160x230",
+      "widthCm": 160,
+      "heightCm": 230,
+      "image": "assets/rug-photoreal-v1.png"
+    },
+    {
+      "id": "rug-blue",
+      "mode": "rug",
+      "name": "Indigo Medallion 120x180",
+      "nameTr": "İndigo Madalyon 120x180",
+      "widthCm": 120,
+      "heightCm": 180,
+      "image": "assets/rug-indigo-v1.png"
+    },
+    {
+      "id": "rug-neutral",
+      "mode": "rug",
+      "name": "Anatolian Ivory 200x300",
+      "nameTr": "Anadolu Fildişi 200x300",
+      "widthCm": 200,
+      "heightCm": 300,
+      "image": "assets/rug-ivory-v1.png"
+    },
+    {
+      "id": "picture-portrait",
+      "mode": "picture",
+      "name": "Earth & Gold 50x70",
+      "nameTr": "Toprak & Altın 50x70",
+      "widthCm": 50,
+      "heightCm": 70,
+      "image": "assets/picture-portrait-v1.png"
+    },
+    {
+      "id": "picture-wide",
+      "mode": "picture",
+      "name": "Terracotta Horizon 90x50",
+      "nameTr": "Terrakota Ufuk 90x50",
+      "widthCm": 90,
+      "heightCm": 50,
+      "image": "assets/picture-wide-v1.png"
+    },
+    {
+      "id": "picture-square",
+      "mode": "picture",
+      "name": "Aegean Motif 60x60",
+      "nameTr": "Ege Motifi 60x60",
+      "widthCm": 60,
+      "heightCm": 60,
+      "image": "assets/picture-square-v1.png"
+    }
+  ]
+}

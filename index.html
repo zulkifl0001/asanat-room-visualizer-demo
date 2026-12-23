@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>A Sanat — Room Visualizer</title>
+  <meta name="description" content="Preview A Sanat rugs and wall artworks in your own room photograph.">
+  <link rel="stylesheet" href="styles.css?v=34">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <a class="eyebrow brand-link" href="https://www.asanat.net/" target="_blank" rel="noopener">A SANAT · asanat.net</a>
+      <h1 data-i18n="appTitle">Room Visualizer</h1>
+    </div>
+    <div class="lang-switch" role="group" aria-label="Language">
+      <button type="button" class="lang-btn selected" data-lang="en">EN</button>
+      <button type="button" class="lang-btn" data-lang="tr">TR</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="workspace" aria-label="Room preview">
+      <div class="canvas-shell" id="canvasShell">
+        <canvas id="canvas" width="1200" height="800"></canvas>
+        <span id="roomProgress" role="status" hidden></span>
+        <div class="empty-state" id="emptyState">
+          <strong data-i18n="emptyTitle">Start with a room photograph</strong>
+          <span data-i18n="emptySubtitle">Use a clear view of the floor or wall.</span>
+          <div class="empty-actions">
+            <label class="primary-button"><span data-i18n="choosePhotoBtn">Upload photo</span><input id="photoInput" type="file" accept="image/*"></label>
+            <label class="secondary-button"><span data-i18n="takePhotoBtn">Take photo</span><input id="cameraInput" type="file" accept="image/*" capture="environment"></label>
+          </div>
+          <div class="preset-rooms-empty">
+            <span class="preset-label" data-i18n="presetLabel">Or choose a preset room:</span>
+            <div class="preset-button-group">
+              <button class="secondary-button preset-btn selected" id="sampleButton" data-room-preset="living" data-i18n="roomLiving" type="button">Living room</button>
+              <button class="secondary-button preset-btn" data-room-preset="dining" data-i18n="roomDining" type="button">Dining room</button>
+              <button class="secondary-button preset-btn" data-room-preset="entryway" data-i18n="roomEntryway" type="button">Modern entryway</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="toolbar">
+        <div class="toolbar-left">
+          <span id="status">Loading…</span>
+          <div class="room-selector-pills" id="roomSelectorPills" style="display: none;">
+            <button type="button" class="room-pill selected" data-room-preset="living" data-i18n="roomLivingShort">Living room</button>
+            <button type="button" class="room-pill" data-room-preset="dining" data-i18n="roomDiningShort">Dining room</button>
+            <button type="button" class="room-pill" data-room-preset="entryway" data-i18n="roomEntrywayShort">Entryway</button>
+          </div>
+        </div>
+        <div class="toolbar-right">
+          <button id="compareButton" type="button" data-i18n="compareBtn">Hold to compare</button>
+          <button id="changePhoto" type="button" data-i18n="choosePhotoBtn">Upload photo</button>
+          <button id="resetButton" type="button" data-i18n="resetBtn">Reset</button>
+          <button id="downloadButton" type="button" disabled data-i18n="downloadBtn">Download PNG</button>
+        </div>
+      </div>
+    </section>
+
+    <aside class="panel">
+      <section>
+        <span class="step">01</span>
+        <h2 data-i18n="step1Title">Placement type</h2>
+        <div class="segmented" role="group" aria-label="Placement type">
+          <button class="selected" type="button" data-mode="rug" data-i18n="modeRug">Rug</button>
+          <button type="button" data-mode="picture" data-i18n="modePicture">Wall picture</button>
+        </div>
+
+        <div class="rug-layering-wrap" id="rugLayeringWrap">
+          <label class="control-subheading" data-i18n="carpetLayerLabel">Existing carpet placement</label>
+          <div class="segmented segmented-layer" role="group" aria-label="Carpet layering">
+            <button type="button" data-carpet-layer="over" data-i18n="layerOver">Over existing carpet</button>
+            <button class="selected" type="button" data-carpet-layer="under" data-i18n="layerUnder">Under existing carpet</button>
+          </div>
+        </div>
+
+        <div class="picture-manager-wrap" id="pictureManagerWrap" style="display: none;">
+          <label class="control-subheading" data-i18n="pictureSlotsLabel">Placed pictures (up to 3)</label>
+          <div class="picture-slots" id="pictureSlots">
+            <button class="picture-slot selected" type="button" data-slot="0">Picture 1</button>
+            <button class="picture-slot" type="button" data-slot="1" style="display: none;">Picture 2</button>
+            <button class="picture-slot" type="button" data-slot="2" style="display: none;">Picture 3</button>
+          </div>
+          <div class="picture-slot-actions">
+            <button type="button" id="addPictureButton" data-i18n="addPictureBtn">+ Add picture</button>
+            <button type="button" id="removePictureButton" style="display: none;" data-i18n="removePictureBtn">✕ Remove</button>
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <span class="step">02</span>
+        <h2 id="productSectionTitle" data-i18n="step2TitleRug">Select rug</h2>
+        <div class="products" id="products"></div>
+      </section>
+
+      <section class="adjust-section">
+        <span class="step">03</span>
+        <h2 data-i18n="step3Title">Adjust</h2>
+        <label><span data-i18n="sizeLabel">Size</span> <output id="scaleOutput">100%</output><input id="scale" type="range" min="30" max="220" value="100"></label>
+        <label><span data-i18n="rotationLabel">Rotation</span> <output id="rotationOutput">0°</output><input id="rotation" type="range" min="-180" max="180" value="0"></label>
+
+        <details class="advanced-panel">
+          <summary data-i18n="advancedTools">Advanced tools</summary>
+          <div class="advanced-body">
+            <label><span data-i18n="perspectiveLabel">Perspective</span> <output id="perspectiveOutput">65%</output><input id="perspective" type="range" min="25" max="100" value="65"></label>
+            <label><span data-i18n="blendLabel">Blend</span> <output id="opacityOutput">100%</output><input id="opacity" type="range" min="45" max="100" value="100"></label>
+            <label><span data-i18n="shadowLabel">Shadow</span> <output id="shadowOutput">35%</output><input id="shadow" type="range" min="0" max="100" value="35"></label>
+            <div class="advanced-buttons">
+              <button id="alignButton" type="button" data-i18n="alignBtn">Auto-align to room direction</button>
+              <button type="button" data-edit-mode="corners" data-i18n="cornersBtn">Edit perspective corners</button>
+            </div>
+
+            <div id="referenceBox">
+              <small id="scaleHint" role="status" data-i18n="scaleEstimated">Room scale is estimated.</small>
+              <details>
+                <summary data-i18n="knownLengthSummary">Set a known floor length</summary>
+                <p data-i18n="knownLengthHelp">Enter the distance between two points on the floor, then mark them in the photo.</p>
+                <label><span data-i18n="lengthCmLabel">Length in cm</span> <input id="referenceLength" type="number" min="1" max="5000" step="any" required placeholder="e.g. 120"></label>
+                <button type="button" id="measure" data-i18n="markTwoPointsBtn">Mark two points</button>
+              </details>
+              <details>
+                <summary data-i18n="cameraHeightSummary">Use camera height</summary>
+                <p data-i18n="cameraHeightHelp">Enter how high the camera lens was above the floor when you took the photo.</p>
+                <form id="cameraHeightForm">
+                  <label><span data-i18n="cameraHeightLabel">Camera height in cm</span> <input id="cameraHeight" type="number" min="1" max="5000" step="any" required placeholder="e.g. 150"></label>
+                  <button type="submit" data-i18n="applyCameraHeightBtn">Apply camera height</button>
+                </form>
+              </details>
+              <small id="scaleFitHint" role="status" hidden data-i18n="scaleFitHint">The projection reduced the rug to fit this view.</small>
+              <button type="button" id="clearScale" hidden data-i18n="clearReferenceBtn">Clear reference</button>
+            </div>
+
+            <div class="foreground-tools">
+              <h3 data-i18n="foregroundTitle">Foreground objects</h3>
+              <p class="section-copy" id="detectionStatus">Preset room loaded.</p>
+              <button id="detectButton" type="button" data-i18n="detectBtn">Detect floor and objects</button>
+              <div class="mask-actions">
+                <button type="button" data-edit-mode="move" class="selected" data-i18n="editMoveBtn">Move</button>
+                <button type="button" data-edit-mode="protect" data-i18n="editProtectBtn">Protect</button>
+                <button type="button" data-edit-mode="unprotect" data-i18n="editEraseBtn">Erase</button>
+              </div>
+              <label><span data-i18n="brushSizeLabel">Brush size</span> <output id="brushOutput">42px</output><input id="brush" type="range" min="8" max="140" value="42"></label>
+              <button id="clearMaskButton" type="button" data-i18n="resetMaskBtn">Reset mask edits</button>
+            </div>
+          </div>
+        </details>
+      </section>
+    </aside>
+  </main>
+
+  <script type="module" src="app.js?v=34"></script>
+</body>
+</html>
