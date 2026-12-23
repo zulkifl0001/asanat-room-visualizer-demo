@@ -91,6 +91,8 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .panel label:not(.primary-button):not(.secondary-button) { display: grid; grid-template-columns: 1fr auto; gap: 4px 8px; margin: 12px 0; color: #3e3b37; font-weight: 650; }
 .panel output { color: var(--muted); font-weight: 500; }
 .panel input[type=range] { grid-column: 1 / -1; width: 100%; accent-color: var(--accent); }
+#wallAngleWrap { margin-top: 4px; }
+.mini-btn { width: 100%; font-size: 12px; font-weight: 600; padding: 6px 10px; margin-bottom: 4px; }
 
 .advanced-panel { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 12px; }
 .advanced-panel > summary { color: var(--ink); cursor: pointer; font-weight: 700; font-size: 14px; list-style: none; display: flex; align-items: center; justify-content: space-between; }

@@ -1,5 +1,5 @@
-import {estimateCamera} from './scene-camera.mjs?v=35';
-import {drawRug, drawWallPicture} from './rug-renderer.mjs?v=35';
+import {estimateCamera} from './scene-camera.mjs?v=36';
+import {drawRug, drawWallPicture} from './rug-renderer.mjs?v=36';
 import {
   floorCamera,
   floorPointAt,
@@ -11,12 +11,12 @@ import {
   computeProductDimensions,
   calculateProductQuad,
   calculateRugProjection
-} from './wall-geometry.mjs?v=35';
+} from './wall-geometry.mjs?v=36';
 import {
   getPolygonBounds,
   findClearWallPosition,
   constrainPosition
-} from './placement-controller.mjs?v=35';
+} from './placement-controller.mjs?v=36';
 
 const canvas = document.querySelector('#canvas');
 const ctx = canvas.getContext('2d');
@@ -135,6 +135,9 @@ const I18N = {
     step3Title: 'Adjust',
     sizeLabel: 'Size',
     rotationLabel: 'Rotation',
+    wallAngleLabel: 'Wall angle',
+    wallAngleAutoBtn: 'Auto wall angle',
+    wallAngleAutoPrefix: 'Auto',
     advancedTools: 'Advanced tools',
     perspectiveLabel: 'Perspective',
     blendLabel: 'Blend',
@@ -194,6 +197,9 @@ const I18N = {
     step3Title: 'Ayarla',
     sizeLabel: 'Boyut',
     rotationLabel: 'Döndürme',
+    wallAngleLabel: 'Duvar açısı',
+    wallAngleAutoBtn: 'Otomatik duvar açısı',
+    wallAngleAutoPrefix: 'Otomatik',
     advancedTools: 'Gelişmiş araçlar',
     perspectiveLabel: 'Perspektif',
     blendLabel: 'Karışım',
@@ -273,6 +279,23 @@ function values() {
   return Object.fromEntries(controls.map(id => [id, Number(document.querySelector(`#${id}`).value)]));
 }
 
+function syncWallAngleUI(pic = getActivePicture()) {
+  const slider = document.querySelector('#wallAngle');
+  const output = document.querySelector('#wallAngleOutput');
+  if (!slider || !output) return;
+  if (!pic) {
+    slider.value = 0;
+    output.value = t('wallAngleAutoPrefix');
+    return;
+  }
+  const autoYaw = Math.round(wallGeometryAt(pic.x).yaw);
+  const activeYaw = pic.wallYaw !== null && pic.wallYaw !== undefined ? Math.round(pic.wallYaw) : autoYaw;
+  slider.value = activeYaw;
+  output.value = pic.wallYaw !== null && pic.wallYaw !== undefined
+    ? `${activeYaw}°`
+    : `${t('wallAngleAutoPrefix')} (${autoYaw}°)`;
+}
+
 function syncControlsFromActive() {
   if (state.mode === 'rug') {
     document.querySelector('#scale').value = state.scale;
@@ -289,6 +312,7 @@ function syncControlsFromActive() {
       document.querySelector('#opacity').value = pic.opacity;
       document.querySelector('#shadow').value = pic.shadow;
     }
+    syncWallAngleUI(pic);
   }
   updateOutputs();
 }
@@ -352,7 +376,7 @@ function wallBaseAt(x, radius = 24) {
 }
 
 function wallGeometryAt(x) {
-  return computeWallGeometryAt(x, canvas.width, canvas.height, state.sampleRoom, state.floorMask, state.floorHorizon);
+  return computeWallGeometryAt(x, canvas.width, canvas.height, state.sampleRoom, state.floorMask, state.floorHorizon, state.currentPresetId);
 }
 
 function rebuildOcclusionMask() {
@@ -656,6 +680,7 @@ function autoAlignPictureToWall(announce = true) {
   const pic = getActivePicture();
   if (pic) {
     pic.rotation = 0;
+    pic.wallYaw = null;
     pic.cornerOffsets = Array.from({length: 4}, () => ({x: 0, y: 0}));
   }
   syncControlsFromActive();
@@ -769,7 +794,8 @@ function computePictureRect(pic) {
     canvasHeight: canvas.height,
     isSampleRoom: state.sampleRoom,
     floorMask: state.floorMask,
-    floorHorizon: state.floorHorizon
+    floorHorizon: state.floorHorizon,
+    presetId: state.currentPresetId
   });
   if (!dims) return null;
   return {
@@ -795,7 +821,9 @@ function computePictureQuad(pic) {
     canvasHeight: canvas.height,
     isSampleRoom: state.sampleRoom,
     floorMask: state.floorMask,
-    floorHorizon: state.floorHorizon
+    floorHorizon: state.floorHorizon,
+    presetId: state.currentPresetId,
+    wallYawOverride: pic.wallYaw ?? null
   });
 }
 
@@ -1139,6 +1167,7 @@ async function addPicture(preferredProduct = null) {
     perspective: 100,
     opacity: 96,
     shadow: 35,
+    wallYaw: null,
     cornerOffsets: Array.from({length: 4}, () => ({x: 0, y: 0})),
     placementTouched: false
   };
@@ -1762,6 +1791,7 @@ canvas.addEventListener('pointermove', event => {
       pic.y = point.y - state.offsetY;
       pic.placementTouched = true;
       constrainPicturePosition(pic);
+      if (pic.wallYaw === null || pic.wallYaw === undefined) syncWallAngleUI(pic);
     }
   }
   scheduleRender();
@@ -1816,6 +1846,22 @@ for (const id of controls) {
 
 document.querySelector('#brush').addEventListener('input', event => {
   document.querySelector('#brushOutput').value = `${event.target.value}px`;
+});
+
+document.querySelector('#wallAngle')?.addEventListener('input', event => {
+  const pic = getActivePicture();
+  if (!pic) return;
+  pic.wallYaw = Number(event.target.value);
+  syncWallAngleUI(pic);
+  scheduleRender();
+});
+
+document.querySelector('#wallAngleAutoBtn')?.addEventListener('click', () => {
+  const pic = getActivePicture();
+  if (!pic) return;
+  pic.wallYaw = null;
+  syncWallAngleUI(pic);
+  render();
 });
 
 // Existing Carpet Layering Buttons (Over vs Under)
@@ -1912,6 +1958,7 @@ document.querySelectorAll('[data-mode]').forEach(button => button.addEventListen
   // Toggle UI visibility for Rug vs Picture controls
   document.querySelector('#rugLayeringWrap').style.display = state.mode === 'rug' ? '' : 'none';
   document.querySelector('#pictureManagerWrap').style.display = state.mode === 'picture' ? '' : 'none';
+  document.querySelector('#wallAngleWrap').style.display = state.mode === 'picture' ? '' : 'none';
   const titleEl = document.querySelector('#productSectionTitle');
   titleEl.dataset.i18n = state.mode === 'rug' ? 'step2TitleRug' : 'step2TitlePicture';
   titleEl.textContent = state.mode === 'rug' ? t('step2TitleRug') : t('step2TitlePicture');

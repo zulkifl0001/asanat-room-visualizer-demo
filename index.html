@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>A Sanat — Room Visualizer</title>
   <meta name="description" content="Preview A Sanat rugs and wall artworks in your own room photograph.">
-  <link rel="stylesheet" href="styles.css?v=35">
+  <link rel="stylesheet" href="styles.css?v=36">
 </head>
 <body>
   <header class="topbar">
@@ -101,6 +101,10 @@
         <h2 data-i18n="step3Title">Adjust</h2>
         <label><span data-i18n="sizeLabel">Size</span> <output id="scaleOutput">100%</output><input id="scale" type="range" min="30" max="220" value="100"></label>
         <label><span data-i18n="rotationLabel">Rotation</span> <output id="rotationOutput">0°</output><input id="rotation" type="range" min="-180" max="180" value="0"></label>
+        <div id="wallAngleWrap" style="display: none;">
+          <label><span data-i18n="wallAngleLabel">Wall angle</span> <output id="wallAngleOutput">Auto</output><input id="wallAngle" type="range" min="-75" max="75" value="0"></label>
+          <button type="button" id="wallAngleAutoBtn" class="mini-btn" data-i18n="wallAngleAutoBtn">Auto wall angle</button>
+        </div>
 
         <details class="advanced-panel">
           <summary data-i18n="advancedTools">Advanced tools</summary>
@@ -151,6 +155,6 @@
     </aside>
   </main>
 
-  <script type="module" src="app.js?v=35"></script>
+  <script type="module" src="app.js?v=36"></script>
 </body>
 </html>

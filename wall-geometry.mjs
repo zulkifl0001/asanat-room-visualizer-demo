@@ -59,32 +59,32 @@ export function wallBaseAtCoordinates(x, width, height, floorMask, floorHorizon,
   return bases[Math.floor((bases.length - 1) * 0.25)];
 }
 
-export function wallGeometryAt(x, canvasWidth = 1200, canvasHeight = 800, isSampleRoom = true, floorMask = null, floorHorizon = null) {
-  if (isSampleRoom) {
-    const px = Math.max(0, Math.min(1200, x * 1200 / Math.max(1, canvasWidth)));
-    // Calibrated continuous smoothstep spline nodes: [px, scale, yaw]
-    const nodes = [
-      [0,    1.25,  48],
-      [190,  0.63,  48],
-      [250,  0.50,   0],
-      [730,  0.48,   0],
-      [790,  0.54, -34],
-      [1110, 0.58, -34],
-      [1170, 1.10, -48],
-      [1200, 1.16, -48]
-    ];
-    for (let i = 0; i < nodes.length - 1; i++) {
-      const [x0, s0, y0] = nodes[i];
-      const [x1, s1, y1] = nodes[i + 1];
-      if (px <= x1 || i === nodes.length - 2) {
-        const t = Math.max(0, Math.min(1, (px - x0) / Math.max(1, x1 - x0)));
-        const s = t * t * (3 - 2 * t); // Hermite smoothstep for C1 continuity
-        return {
-          scale: s0 + (s1 - s0) * s,
-          yaw: y0 + (y1 - y0) * s
-        };
-      }
+export function wallGeometryAt(x, canvasWidth = 1200, canvasHeight = 800, isSampleRoom = true, floorMask = null, floorHorizon = null, presetId = null) {
+  const effectivePreset = presetId || (isSampleRoom ? 'living' : null);
+  const nx = Math.max(0, Math.min(1, x / Math.max(1, canvasWidth)));
+
+  if (effectivePreset === 'living') {
+    if (nx < 0.30) {
+      return { yaw: 58, scale: 0.72 + 0.50 * (1 - nx / 0.30), horizonRatio: 0.47 };
     }
+    if (nx <= 0.73) {
+      return { yaw: 0, scale: 0.52, horizonRatio: 0.47 };
+    }
+    return { yaw: -56, scale: 0.58 + 0.52 * ((nx - 0.73) / 0.27), horizonRatio: 0.47 };
+  }
+
+  if (effectivePreset === 'dining') {
+    return { yaw: 0, scale: 0.72, horizonRatio: 0.50 };
+  }
+
+  if (effectivePreset === 'entryway') {
+    if (nx < 0.35) {
+      return { yaw: 68, scale: 0.75 + 0.65 * (1 - nx / 0.35), horizonRatio: 0.49 };
+    }
+    if (nx <= 0.61) {
+      return { yaw: 0, scale: 0.58, horizonRatio: 0.49 };
+    }
+    return { yaw: -68, scale: 0.75 + 0.65 * ((nx - 0.61) / 0.39), horizonRatio: 0.49 };
   }
 
   const horizon = floorHorizon ?? canvasHeight * 0.43;
@@ -98,7 +98,8 @@ export function wallGeometryAt(x, canvasWidth = 1200, canvasHeight = 800, isSamp
 
   // Negative sign correctly maps rising wall-floor boundary slope to perspective depth yaw
   const rawYaw = -Math.atan(boundarySlope) * (180 / Math.PI) * 1.5;
-  const yaw = Math.max(-55, Math.min(55, rawYaw));
+  const clampedYaw = Math.max(-65, Math.min(65, rawYaw));
+  const yaw = Math.abs(clampedYaw) < 10 ? 0 : clampedYaw;
   // Calibrated depth power law harmonized with rug distance scaling
   const rawScale = 0.36 + 0.88 * Math.pow(depth, 0.82);
   const scale = Math.max(0.35, Math.min(1.35, rawScale));
@@ -180,7 +181,7 @@ export function calculateRugProjection({ product, rect, scale = 100, rotation = 
   };
 }
 
-export function computeProductDimensions({ mode, product, scaleValue = 100, perspectiveValue = 65, x, y, canvasWidth = 1200, canvasHeight = 800, isSampleRoom = true, floorMask = null, floorHorizon = null }) {
+export function computeProductDimensions({ mode, product, scaleValue = 100, perspectiveValue = 65, x, y, canvasWidth = 1200, canvasHeight = 800, isSampleRoom = true, floorMask = null, floorHorizon = null, presetId = null }) {
   if (!product) return null;
   const aspect = product.widthCm / product.heightCm;
 
@@ -196,7 +197,7 @@ export function computeProductDimensions({ mode, product, scaleValue = 100, pers
     const depth = Math.max(0, (y - horizon) / Math.max(1, canvasHeight - horizon));
     return { width, height, planeHeight: width / aspect, depth, aspect, widthCm, heightCm, perspectiveValue };
   } else {
-    const wallGeom = wallGeometryAt(x, canvasWidth, canvasHeight, isSampleRoom, floorMask, floorHorizon);
+    const wallGeom = wallGeometryAt(x, canvasWidth, canvasHeight, isSampleRoom, floorMask, floorHorizon, presetId);
     // Standard reference 60 cm for physical size proportionality across products
     const refCm = 60;
     const base = Math.min(canvasWidth, canvasHeight) * 0.175;
@@ -207,7 +208,7 @@ export function computeProductDimensions({ mode, product, scaleValue = 100, pers
   }
 }
 
-export function calculateProductQuad({ mode, product, rect, scale = 100, rotation = 0, perspective = 65, x, y, cornerOffsets = [{x:0,y:0},{x:0,y:0},{x:0,y:0},{x:0,y:0}], canvasWidth = 1200, canvasHeight = 800, floorDirection = 0, isSampleRoom = true, floorMask = null, floorHorizon = null }) {
+export function calculateProductQuad({ mode, product, rect, scale = 100, rotation = 0, perspective = 65, x, y, cornerOffsets = [{x:0,y:0},{x:0,y:0},{x:0,y:0},{x:0,y:0}], canvasWidth = 1200, canvasHeight = 800, floorDirection = 0, isSampleRoom = true, floorMask = null, floorHorizon = null, presetId = null, wallYawOverride = null }) {
   if (!rect) return null;
   const rotRad = rotation * Math.PI / 180;
 
@@ -218,28 +219,35 @@ export function calculateProductQuad({ mode, product, rect, scale = 100, rotatio
   }
 
   if (mode === 'picture') {
-    const wall = rect.wallGeom ?? wallGeometryAt(x, canvasWidth, canvasHeight, isSampleRoom, floorMask, floorHorizon);
-    const yawRad = wall.yaw * Math.PI / 180;
-    const focalLength = Math.max(canvasWidth, canvasHeight) * 1.15;
-    // Width-dependent projective depth factor k
-    const k = Math.max(-0.40, Math.min(0.40, (rect.width * Math.sin(yawRad)) / (2 * focalLength)));
-    const leftHeight = rect.height / (1 - k);
-    const rightHeight = rect.height / (1 + k);
-    const cosYaw = Math.max(0.20, Math.cos(yawRad));
-    const projectedWidth = (rect.width * cosYaw) / Math.max(0.20, 1 - k * k);
-
-    const local = [
-      [-projectedWidth / 2, -leftHeight / 2],
-      [projectedWidth / 2, -rightHeight / 2],
-      [projectedWidth / 2, rightHeight / 2],
-      [-projectedWidth / 2, leftHeight / 2]
-    ];
-    const c = Math.cos(rotRad);
-    const s = Math.sin(rotRad);
-    return local.map(([lx, ly], index) => ({
-      x: x + lx * c - ly * s + (cornerOffsets[index]?.x ?? 0),
-      y: y + lx * s + ly * c + (cornerOffsets[index]?.y ?? 0)
-    }));
+    const wall = rect.wallGeom ?? wallGeometryAt(x, canvasWidth, canvasHeight, isSampleRoom, floorMask, floorHorizon, presetId);
+    const cx = canvasWidth / 2;
+    const h = wall.horizonRatio != null
+      ? canvasHeight * wall.horizonRatio
+      : floorCameraHorizon(canvasHeight, floorHorizon);
+    const f = Math.max(canvasWidth, canvasHeight) * 1.05;
+    const yawDeg = wallYawOverride !== null && wallYawOverride !== undefined ? wallYawOverride : wall.yaw;
+    const yawRad = yawDeg * Math.PI / 180;
+    const cosYaw = Math.cos(yawRad);
+    const sinYaw = Math.sin(yawRad);
+    const cosRot = Math.cos(rotRad);
+    const sinRot = Math.sin(rotRad);
+    const X0 = x - cx;
+    const Y0 = y - h;
+    const Z0 = f;
+    const hw = rect.width / 2;
+    const hh = rect.height / 2;
+    const corners = [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]];
+    return corners.map(([lx, ly], index) => {
+      const u = lx * cosRot - ly * sinRot;
+      const v = lx * sinRot + ly * cosRot;
+      const X = X0 + u * cosYaw;
+      const Y = Y0 + v;
+      const Z = Math.max(f * 0.25, Z0 + u * sinYaw);
+      return {
+        x: cx + f * (X / Z) + (cornerOffsets[index]?.x ?? 0),
+        y: h + f * (Y / Z) + (cornerOffsets[index]?.y ?? 0)
+      };
+    });
   }
 
   const local = [
