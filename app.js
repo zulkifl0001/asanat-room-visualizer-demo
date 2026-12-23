@@ -1,5 +1,5 @@
-import {estimateCamera} from './scene-camera.mjs?v=34';
-import {drawRug, drawWallPicture} from './rug-renderer.mjs?v=34';
+import {estimateCamera} from './scene-camera.mjs?v=35';
+import {drawRug, drawWallPicture} from './rug-renderer.mjs?v=35';
 import {
   floorCamera,
   floorPointAt,
@@ -11,12 +11,12 @@ import {
   computeProductDimensions,
   calculateProductQuad,
   calculateRugProjection
-} from './wall-geometry.mjs?v=34';
+} from './wall-geometry.mjs?v=35';
 import {
   getPolygonBounds,
   findClearWallPosition,
   constrainPosition
-} from './placement-controller.mjs?v=34';
+} from './placement-controller.mjs?v=35';
 
 const canvas = document.querySelector('#canvas');
 const ctx = canvas.getContext('2d');
@@ -1260,12 +1260,13 @@ const ROOM_PRESETS = {
     nameTr: 'Modern antre',
     image: 'assets/room-entryway.png',
     isSample: false,
+    floorHorizonRatio: 0.49,
     masks: {
       floor: 'assets/masks/entryway-floor.png',
       objects: 'assets/masks/entryway-objects.png',
       carpets: 'assets/masks/entryway-carpets.png'
     },
-    rugInitial: { x: 0.52, y: 0.75, scale: 105, rotation: 0, perspective: 65 }
+    rugInitial: { x: 0.49, y: 0.90, scale: 62, rotation: 0, perspective: 65 }
   }
 };
 
@@ -1348,6 +1349,9 @@ async function loadPresetRoom(presetId = 'living') {
 
   // Position initial items cleanly for this room
   {
+    if (typeof preset.floorHorizonRatio === 'number') {
+      state.rugFloorHorizon = canvas.height * preset.floorHorizonRatio;
+    }
     state.x = canvas.width * preset.rugInitial.x;
     state.y = canvas.height * preset.rugInitial.y;
     state.scale = preset.rugInitial.scale;
