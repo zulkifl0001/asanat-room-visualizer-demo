@@ -1,5 +1,5 @@
-import {refineLegs} from './leg-refinement.mjs?v=38';
-import {carveHollowTableUnderside, filterSunlitFloorGlare, floorDetailCrop, furnitureContactCrop, inferPatternedCarpet, labelsFromResult, mergeDetailMasks, refineFurnitureEdges, snapObjectBoundaries} from './floor-mask.mjs?v=38';
+import {refineLegs} from './leg-refinement.mjs?v=39';
+import {carveHollowTableUnderside, filterSunlitFloorGlare, floorDetailCrop, furnitureContactCrop, inferPatternedCarpet, labelsFromResult, mergeDetailMasks, refineFurnitureEdges, snapObjectBoundaries} from './floor-mask.mjs?v=39';
 
 let modelPromise;
 

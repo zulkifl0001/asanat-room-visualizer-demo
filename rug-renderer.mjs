@@ -853,8 +853,8 @@ void main() {
     edgeAlpha = smoothstep(-1.1, 1.6, distanceToEdge);
     float rimShade = mix(0.91, 1.0, smoothstep(0.0, 3.0, distanceToEdge));
     lit *= rimShade;
-    lit = min(vec3(texel.a), vec3(blackLift * texel.a) + lit * max(0.0, contrastScale - blackLift));
   }
+  lit = min(vec3(texel.a), vec3(blackLift * texel.a) + lit * max(0.0, contrastScale - blackLift));
   if (grainAmount > 0.0) {
     float hash = fract(sin(dot(pixel, vec2(12.9898, 78.233))) * 43758.5453);
     lit = clamp(lit + vec3((hash - 0.5) * grainAmount * texel.a), vec3(0.0), vec3(texel.a));
@@ -1055,11 +1055,11 @@ function drawSoftware(ctx, texture, matrix, edges, light, bounds, width, height,
   const tintG = rawTintG * expScale;
   const tintB = rawTintB * expScale;
   const grainScale = (light.grainAmount ?? 0) * 255;
-  const blackLift = softEdge ? (light.blackLift ?? 0) : 0;
-  const contrastScale = softEdge ? (light.contrastScale ?? 1) : 1;
+  const blackLift = light.blackLift ?? 0;
+  const contrastScale = light.contrastScale ?? 1;
   const blackLift255 = blackLift * 255;
   const toneSlope = Math.max(0, contrastScale - blackLift);
-  const applyTone = softEdge && (blackLift255 > 0 || toneSlope !== 1);
+  const applyTone = blackLift255 > 0 || toneSlope !== 1;
 
   for (let row = 0; row < bHeight; row++) {
     const y = row + bY + 0.5;

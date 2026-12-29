@@ -418,8 +418,9 @@ export function findClearWallPosition({
   const ceilingFloor = getCeilingFloor(canvasHeight, isSampleRoom, presetId);
   const ceilingLimit = Math.max(margin, ceilingFloor);
   const seamPad = Math.max(36, canvasWidth * 0.032);
+  const isMaskDrivenRoom = !presetId || (presetId !== 'living' && presetId !== 'dining' && presetId !== 'entryway');
   const cleanPlaneInfo = new Map();
-  if (!presetId) {
+  if (isMaskDrivenRoom) {
     const probeEyeY = Math.max(
       Math.round(ceilingLimit + canvasHeight * 0.08),
       Math.min(canvasHeight - 1, Math.round((cameraHorizon ?? canvasHeight * 0.48) - canvasHeight * 0.06))
@@ -573,7 +574,7 @@ export function findClearWallPosition({
       const maxCenterY = wallBottom - probeFrame.bottomExt - 2;
       if (maxCenterY <= wallTop) continue;
 
-      const idealY = !presetId
+      const idealY = isMaskDrivenRoom
         ? Math.round(Math.max(
             wallTop + (maxCenterY - wallTop) * 0.15,
             Math.min(maxCenterY - (maxCenterY - wallTop) * 0.12, (cameraHorizon ?? canvasHeight * 0.48) - canvasHeight * 0.06)
@@ -745,10 +746,10 @@ export function findClearWallPosition({
         }
 
         const shinThresholdY = Math.max(idealY + canvasHeight * 0.06, wallTop + (maxCenterY - wallTop) * 0.62);
-        const shinHeightPenalty = (!presetId && y > shinThresholdY) ? 900 + (y - shinThresholdY) * 4 : 0;
+        const shinHeightPenalty = (isMaskDrivenRoom && y > shinThresholdY) ? 900 + (y - shinThresholdY) * 4 : 0;
 
         let cornerSeamPenalty = 0;
-        if (!presetId && planeRight - planeLeft > 220 * (canvasWidth / 1200)) {
+        if (isMaskDrivenRoom && planeRight - planeLeft > 220 * (canvasWidth / 1200)) {
           if (frame.planeMinX > 0) {
             const leftGap = frame.bounds.minX - frame.planeMinX;
             if (leftGap < seamPad) cornerSeamPenalty += (seamPad - leftGap) * 0.8 + 4;
@@ -761,7 +762,7 @@ export function findClearWallPosition({
 
         let furnHaloPenalty = 0;
         let furnHaloRatio = 0;
-        if (!presetId && occlusionMaskData) {
+        if (isMaskDrivenRoom && occlusionMaskData) {
           const furnPadY = Math.max(18, Math.round(canvasHeight * 0.028));
           const furnPadX = Math.max(12, Math.round(canvasWidth * 0.012));
           const fMinX = Math.round(frame.bounds.minX);
@@ -798,7 +799,7 @@ export function findClearWallPosition({
         }
 
         let targetX = preferredX;
-        const cleanInfo = !presetId ? cleanPlaneInfo.get(frame.wallId) : null;
+        const cleanInfo = isMaskDrivenRoom ? cleanPlaneInfo.get(frame.wallId) : null;
         if (cleanInfo) {
           const frameW = Math.max(24, frame.bounds.maxX - frame.bounds.minX);
           const idealPairGap = Math.min(
@@ -829,12 +830,13 @@ export function findClearWallPosition({
         const trimWinRatio = trimSamples ? trimWinHits / trimSamples : 0;
         const trimDoorRatio = trimSamples ? trimDoorHits / trimSamples : 0;
         const projWidth = Math.abs(frame.fg.frontQuad[1].x - frame.fg.frontQuad[0].x);
-        const minSliverW = !presetId ? Math.max(24, canvasWidth * 0.045) : Math.max(8, canvasWidth * 0.024);
-        const yawPenalty = !presetId ? (absYaw > 70 ? 220 : absYaw > 50 ? 60 : absYaw > 20 ? 15 : 0) : 0;
+        const minSliverW = isMaskDrivenRoom ? Math.max(24, canvasWidth * 0.045) : Math.max(8, canvasWidth * 0.024);
+        const yawPenalty = isMaskDrivenRoom ? (absYaw > 70 ? 220 : absYaw > 50 ? 60 : absYaw > 20 ? 15 : 0) : 0;
+        const tightPlanePenalty = (planeRight - planeLeft) - (frame.bounds.maxX - frame.bounds.minX) < 18 * (canvasWidth / 1200) ? 180 : 0;
         const strictReject = projWidth < minSliverW || winRatio > 0.02 || doorRatio > 0.02 || trimWinRatio > 0.04 || trimDoorRatio > 0.04 || ceilRatio > 0.02 || occRatio > 0.08 || furnHaloRatio > 0.15 || (wallMask && nonWallRatio > 0.15) || kneeWallPenalty > 0 || eaveSlopeReject;
 
-        let score = (strictReject ? 100000 : 0) + kneeWallPenalty + slopedEavePenalty + yawPenalty + cornerSeamPenalty + rowAlignPenalty + shinHeightPenalty + furnHaloPenalty + (winRatio * 3000) + (doorRatio * 3000) + (trimWinRatio * 1800) + (trimDoorRatio * 1800) + (ceilRatio * 3000) + (nonWallRatio * 1500) + (inWindowPolygon ? 3000 : 0) + pictureOverlapPenalty + (occRatio * 3000);
-        score += Math.abs(x - targetX) * (!presetId ? 0.015 : 0.005) + Math.abs(y - idealY) * 0.002;
+        let score = (strictReject ? 100000 : 0) + kneeWallPenalty + slopedEavePenalty + yawPenalty + tightPlanePenalty + cornerSeamPenalty + rowAlignPenalty + shinHeightPenalty + furnHaloPenalty + (winRatio * 3000) + (doorRatio * 3000) + (trimWinRatio * 1800) + (trimDoorRatio * 1800) + (ceilRatio * 3000) + (nonWallRatio * 1500) + (inWindowPolygon ? 3000 : 0) + pictureOverlapPenalty + (occRatio * 3000);
+        score += Math.abs(x - targetX) * (isMaskDrivenRoom ? 0.015 : 0.005) + Math.abs(y - idealY) * 0.002;
 
         list.push({ x, y, score, winRatio, occRatio });
       }

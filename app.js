@@ -1,4 +1,4 @@
-import {estimateCamera} from './scene-camera.mjs?v=38';
+import {estimateCamera} from './scene-camera.mjs?v=39';
 import {
   drawRug,
   drawWallPicture,
@@ -8,7 +8,7 @@ import {
   setCachedRugLighting,
   fastAmbientLight,
   sampleFrameColor
-} from './rug-renderer.mjs?v=38';
+} from './rug-renderer.mjs?v=39';
 import {
   floorCamera,
   floorPointAt,
@@ -21,13 +21,13 @@ import {
   calculateProductQuad,
   calculatePictureFrameGeometry,
   calculateRugProjection
-} from './wall-geometry.mjs?v=38';
+} from './wall-geometry.mjs?v=39';
 import {
   getPolygonBounds,
   findClearWallPosition,
   constrainPosition,
   fitPictureToWall
-} from './placement-controller.mjs?v=38';
+} from './placement-controller.mjs?v=39';
 
 const canvas = document.querySelector('#canvas');
 const ctx = canvas.getContext('2d');
@@ -1334,7 +1334,10 @@ function render() {
         cameraHorizon: state.rugFloorHorizon,
         presetId: state.currentPresetId,
         wallYawOverride: pic.wallYaw ?? null,
-        depthCm: 2.2
+        depthCm: 2.2,
+        objectMask: state.objectMask,
+        wallMask: state.wallMask,
+        ceilingMask: state.ceilingMask
       });
       if (!frameGeometry) continue;
       drawWallPictureShadow(
@@ -1385,7 +1388,10 @@ function render() {
       cameraHorizon: state.rugFloorHorizon,
       presetId: state.currentPresetId,
       wallYawOverride: pic.wallYaw ?? null,
-      depthCm: 2.2
+      depthCm: 2.2,
+      objectMask: state.objectMask,
+      wallMask: state.wallMask,
+      ceilingMask: state.ceilingMask
     });
     if (!frameGeometry) continue;
 
@@ -1888,7 +1894,10 @@ function getOtherPictureBounds(pic) {
       cameraHorizon: state.rugFloorHorizon,
       presetId: state.currentPresetId,
       wallYawOverride: other.wallYaw ?? null,
-      depthCm: 3.2
+      depthCm: 3.2,
+      objectMask: state.objectMask,
+      wallMask: state.wallMask,
+      ceilingMask: state.ceilingMask
     });
     if (!fg) continue;
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
