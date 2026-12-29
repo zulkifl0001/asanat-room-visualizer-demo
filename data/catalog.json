@@ -59,6 +59,36 @@
       "heightCm": 60,
       "image": "assets/picture-square-v1.webp",
       "thumbnail": "assets/thumbs/picture-square.webp"
+    },
+    {
+      "id": "asanat-hilye-navy",
+      "mode": "picture",
+      "name": "Hilye-i Şerif Navy 60x80",
+      "nameTr": "Lacivert Hilye-i Şerif 60x80",
+      "widthCm": 60,
+      "heightCm": 80,
+      "image": "assets/asanat-hilye-navy.webp",
+      "thumbnail": "assets/thumbs/asanat-hilye-navy.webp"
+    },
+    {
+      "id": "asanat-elif-vav-gold",
+      "mode": "picture",
+      "name": "Gold Elif-Vav Mandala 60x80",
+      "nameTr": "Altın Varak Elif-Vav 60x80",
+      "widthCm": 60,
+      "heightCm": 80,
+      "image": "assets/asanat-elif-vav-gold.webp",
+      "thumbnail": "assets/thumbs/asanat-elif-vav-gold.webp"
+    },
+    {
+      "id": "asanat-tevhid-wide",
+      "mode": "picture",
+      "name": "Kelime-i Tevhid Gold 80x60",
+      "nameTr": "Altın Eskitme Kelime-i Tevhid 80x60",
+      "widthCm": 80,
+      "heightCm": 60,
+      "image": "assets/asanat-tevhid-wide.webp",
+      "thumbnail": "assets/thumbs/asanat-tevhid-wide.webp"
     }
   ]
 }
