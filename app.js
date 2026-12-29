@@ -1,4 +1,4 @@
-import {estimateCamera} from './scene-camera.mjs?v=36';
+import {estimateCamera} from './scene-camera.mjs?v=37';
 import {
   drawRug,
   drawWallPicture,
@@ -8,7 +8,7 @@ import {
   setCachedRugLighting,
   fastAmbientLight,
   sampleFrameColor
-} from './rug-renderer.mjs?v=36';
+} from './rug-renderer.mjs?v=37';
 import {
   floorCamera,
   floorPointAt,
@@ -21,13 +21,13 @@ import {
   calculateProductQuad,
   calculatePictureFrameGeometry,
   calculateRugProjection
-} from './wall-geometry.mjs?v=36';
+} from './wall-geometry.mjs?v=37';
 import {
   getPolygonBounds,
   findClearWallPosition,
   constrainPosition,
   fitPictureToWall
-} from './placement-controller.mjs?v=36';
+} from './placement-controller.mjs?v=37';
 
 const canvas = document.querySelector('#canvas');
 const ctx = canvas.getContext('2d');
@@ -148,11 +148,11 @@ const I18N = {
     takePhotoBtn: 'Take photo',
     presetLabel: 'Or choose a preset room:',
     roomLiving: 'Living room',
-    roomDining: 'Dining room',
-    roomEntryway: 'Modern entryway',
+    roomBedroom: 'Minimalist bedroom',
+    roomLounge: 'Moody lounge',
     roomLivingShort: 'Living room',
-    roomDiningShort: 'Dining room',
-    roomEntrywayShort: 'Entryway',
+    roomBedroomShort: 'Bedroom',
+    roomLoungeShort: 'Moody lounge',
     compareBtn: 'Hold to compare',
     resetBtn: 'Reset',
     downloadBtn: 'Download PNG',
@@ -210,11 +210,11 @@ const I18N = {
     takePhotoBtn: 'Fotoğraf çek',
     presetLabel: 'Veya hazır bir oda seçin:',
     roomLiving: 'Oturma odası',
-    roomDining: 'Yemek odası',
-    roomEntryway: 'Modern antre',
+    roomBedroom: 'Minimalist yatak odası',
+    roomLounge: 'Akşam salonu',
     roomLivingShort: 'Oturma odası',
-    roomDiningShort: 'Yemek odası',
-    roomEntrywayShort: 'Antre',
+    roomBedroomShort: 'Yatak odası',
+    roomLoungeShort: 'Akşam salonu',
     compareBtn: 'Karşılaştır (Basılı tut)',
     resetBtn: 'Sıfırla',
     downloadBtn: 'PNG İndir',
@@ -1637,51 +1637,43 @@ const ROOM_PRESETS = {
     isSample: true,
     rugInitial: { x: 0.58, y: 0.72, scale: 100, rotation: 0, perspective: 65 }
   },
-  dining: {
-    id: 'dining',
-    name: 'Dining room',
-    nameTr: 'Yemek odası',
-    image: 'assets/room-dining.webp',
+  bedroom: {
+    id: 'bedroom',
+    name: 'Minimalist bedroom',
+    nameTr: 'Minimalist yatak odası',
+    image: 'assets/room-bedroom.webp',
     isSample: false,
     masks: {
-      floor: 'assets/masks/dining-floor.png',
-      objects: 'assets/masks/dining-objects.png',
-      carpets: 'assets/masks/dining-carpets.png'
+      floor: 'assets/masks/bedroom-floor.png',
+      objects: 'assets/masks/bedroom-objects.png',
+      carpets: 'assets/masks/bedroom-carpets.png',
+      walls: 'assets/masks/bedroom-walls.png',
+      ceiling: 'assets/masks/bedroom-ceiling.png',
+      windows: 'assets/masks/bedroom-windows.png',
+      doors: 'assets/masks/bedroom-doors.png'
     },
-    windowZones: [
-      [[0, 0], [312, 0], [312, 800], [0, 800]],
-      [[762, 0], [964, 0], [964, 800], [762, 800]],
-      [[0, 0], [1200, 0], [1200, 84], [0, 84]],
-      [[555, 350], [725, 350], [725, 435], [555, 435]],
-      [[312, 425], [768, 425], [768, 800], [312, 800]],
-      [[960, 435], [1200, 435], [1200, 800], [960, 800]],
-      [[1185, 0], [1200, 0], [1200, 800], [1185, 800]]
-    ],
-    rugInitial: { x: 0.50, y: 0.81, scale: 100, rotation: 0, perspective: 68 }
+    rugInitial: { x: 0.5077, y: 0.8385, scale: 100, rotation: 0, perspective: 65 }
   },
-  entryway: {
-    id: 'entryway',
-    name: 'Modern entryway',
-    nameTr: 'Modern antre',
-    image: 'assets/room-entryway.webp',
+  lounge: {
+    id: 'lounge',
+    name: 'Moody lounge',
+    nameTr: 'Akşam salonu',
+    image: 'assets/room-lounge.webp',
     isSample: false,
-    floorHorizonRatio: 0.49,
     masks: {
-      floor: 'assets/masks/entryway-floor.png',
-      objects: 'assets/masks/entryway-objects.png',
-      carpets: 'assets/masks/entryway-carpets.png'
+      floor: 'assets/masks/lounge-floor.png',
+      objects: 'assets/masks/lounge-objects.png',
+      carpets: 'assets/masks/lounge-carpets.png',
+      walls: 'assets/masks/lounge-walls.png',
+      ceiling: 'assets/masks/lounge-ceiling.png',
+      windows: 'assets/masks/lounge-windows.png',
+      doors: 'assets/masks/lounge-doors.png'
     },
-    windowZones: [
-      [[0, 0], [1200, 0], [1200, 90], [0, 90]],
-      [[315, 0], [476, 0], [476, 800], [315, 800]],
-      [[476, 0], [750, 0], [750, 800], [476, 800]],
-      [[750, 0], [872, 0], [872, 760], [750, 760]],
-      [[866, 425], [930, 425], [930, 535], [866, 535]],
-      [[0, 620], [1200, 620], [1200, 800], [0, 800]]
-    ],
-    rugInitial: { x: 0.49, y: 0.89, scale: 74, rotation: 0, perspective: 65 }
+    rugInitial: { x: 0.4865, y: 0.7962, scale: 100, rotation: 0, perspective: 65 }
   }
 };
+
+const maskScratchLayer = makeCanvas();
 
 function readAlphaMask(img, targetLayer, tint = null) {
   const layerCtx = targetLayer.getContext('2d');
@@ -1703,17 +1695,39 @@ function readAlphaMask(img, targetLayer, tint = null) {
 }
 
 async function loadBundledPresetMasks(preset, request) {
-  const [floorImg, objImg, carpImg] = await Promise.all([
+  const loadOpt = url => url ? loadImage(url) : Promise.resolve(null);
+  const [floorImg, objImg, carpImg, wallImg, ceilImg, winImg, doorImg] = await Promise.all([
     loadImage(preset.masks.floor),
     loadImage(preset.masks.objects),
-    loadImage(preset.masks.carpets)
+    loadImage(preset.masks.carpets),
+    loadOpt(preset.masks.walls),
+    loadOpt(preset.masks.ceiling),
+    loadOpt(preset.masks.windows),
+    loadOpt(preset.masks.doors)
   ]);
   if (request !== roomRequest) return false;
+  maskScratchLayer.width = canvas.width;
+  maskScratchLayer.height = canvas.height;
   state.floorMask = readAlphaMask(floorImg, floorMaskLayer);
   state.objectMask = readAlphaMask(objImg, furnitureMaskLayer, [213, 45, 79]);
   state.carpetMask = readAlphaMask(carpImg, carpetMaskLayer, [213, 45, 79]);
-  state.windowMask = null;
+  state.wallMask = wallImg ? readAlphaMask(wallImg, maskScratchLayer) : null;
+  state.ceilingMask = ceilImg ? readAlphaMask(ceilImg, maskScratchLayer) : null;
+  state.windowMask = winImg ? readAlphaMask(winImg, windowMaskLayer) : null;
+  state.doorMask = doorImg ? readAlphaMask(doorImg, maskScratchLayer) : null;
   state.floorHorizon = detectedHorizon(state.floorMask);
+  if (state.wallMask && state.ceilingMask) {
+    const camera = estimateCamera({
+      roomPixels: state.roomPixels,
+      floorMask: state.floorMask,
+      objects: state.objectMask,
+      carpets: state.carpetMask,
+      wallMask: state.wallMask,
+      ceilingMask: state.ceilingMask
+    });
+    state.rugFloorHorizon = camera.horizon;
+    state.floorDirection = camera.direction;
+  }
   rebuildOcclusionMask();
   document.querySelector('#detectionStatus').textContent = 'Preset room masks loaded.';
   return true;
