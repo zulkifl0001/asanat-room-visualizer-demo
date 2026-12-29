@@ -1,5 +1,5 @@
 import {refineLegs} from './leg-refinement.mjs?v=33';
-import {floorDetailCrop, inferPatternedCarpet, labelsFromResult, mergeDetailMasks, refineFurnitureEdges} from './floor-mask.mjs?v=33';
+import {carveHollowTableUnderside, filterSunlitFloorGlare, floorDetailCrop, furnitureContactCrop, inferPatternedCarpet, labelsFromResult, mergeDetailMasks, refineFurnitureEdges, snapObjectBoundaries} from './floor-mask.mjs?v=33';
 
 let modelPromise;
 
@@ -112,11 +112,26 @@ export async function detectRoom({pixels, width, height}, {detector, RawImage}, 
       }
     }
   }
-  const {mask, objects, windows, carpets} = mergeDetailMasks(base, views, width, height);
+  const contactCrop = furnitureContactCrop(base, width, height);
+  if (contactCrop) {
+    progress('Refining foreground furniture contacts…');
+    try {
+      const contactView = await inspectCrop(pixels, width, contactCrop, detector, RawImage);
+      contactView.weightMul = 3.5;
+      views.push(contactView);
+    } catch {
+      // Preserve existing detail views if the optional contact crop fails.
+    }
+  }
+  const {mask, objects, windows, carpets, walls, ceiling, doors, tables} = mergeDetailMasks(base, views, width, height);
   if (!mask.some(Boolean)) throw new Error('No clear floor found. Set the room boundary to mark it yourself.');
-  const refined = refineFurnitureEdges({mask, objects, windows, carpets}, pixels, width, height);
+  const refined = refineFurnitureEdges({mask, objects, windows, carpets, walls, ceiling, doors, tables}, pixels, width, height);
+  snapObjectBoundaries(refined, pixels, width, height);
   refineLegs(refined, pixels, width, height);
-  return inferPatternedCarpet(refined, pixels, width, height);
+  carveHollowTableUnderside(refined, pixels, width, height);
+  delete refined.tables;
+  inferPatternedCarpet(refined, pixels, width, height);
+  return filterSunlitFloorGlare(refined, pixels, width, height);
 }
 
 if (typeof self !== 'undefined') {
@@ -126,7 +141,8 @@ if (typeof self !== 'undefined') {
       const {id} = data;
       const progress = text => self.postMessage({id, type: 'progress', text});
       const postMasks = (type, masks) => {
-        self.postMessage({id, type, ...masks}, Object.values(masks).map(mask => mask.buffer));
+        const buffers = Object.values(masks).filter(m => m && m.buffer).map(m => m.buffer);
+        self.postMessage({id, type, ...masks}, buffers);
       };
       try {
         const result = await detectRoom(data, await loadModel(progress), progress, masks => postMasks('preview', masks));

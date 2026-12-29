@@ -1,5 +1,14 @@
 import {estimateCamera} from './scene-camera.mjs?v=36';
-import {drawRug, drawWallPicture} from './rug-renderer.mjs?v=36';
+import {
+  drawRug,
+  drawWallPicture,
+  createRugLighting,
+  createRugLightingAsync,
+  getCachedRugLighting,
+  setCachedRugLighting,
+  fastAmbientLight,
+  sampleFrameColor
+} from './rug-renderer.mjs?v=36';
 import {
   floorCamera,
   floorPointAt,
@@ -10,12 +19,14 @@ import {
   wallGeometryAt as computeWallGeometryAt,
   computeProductDimensions,
   calculateProductQuad,
+  calculatePictureFrameGeometry,
   calculateRugProjection
 } from './wall-geometry.mjs?v=36';
 import {
   getPolygonBounds,
   findClearWallPosition,
-  constrainPosition
+  constrainPosition,
+  fitPictureToWall
 } from './placement-controller.mjs?v=36';
 
 const canvas = document.querySelector('#canvas');
@@ -29,6 +40,9 @@ const foregroundLayer = makeCanvas();
 const roomLayer = makeCanvas();
 const occlusionMask = makeCanvas();
 const furnitureMaskLayer = makeCanvas();
+const furnitureAoLayer = makeCanvas();
+const rugCacheLayer = makeCanvas();
+const shadowScratch = makeCanvas();
 const carpetMaskLayer = makeCanvas();
 const floorMaskLayer = makeCanvas();
 const windowMaskLayer = makeCanvas();
@@ -37,9 +51,26 @@ const manualErase = makeCanvas();
 const effectiveFloor = makeCanvas();
 // Keep only built-in scenes in memory. Uploaded photos never enter this cache.
 const presetMasks = new Map();
+const imageCache = new Map();
+const objectIds = new WeakMap();
+let nextObjectId = 1;
+const getObjectId = obj => {
+  if (!obj) return 0;
+  let id = objectIds.get(obj);
+  if (!id) {
+    id = nextObjectId++;
+    objectIds.set(obj, id);
+  }
+  return id;
+};
+let maskVersion = 0;
+let rugCacheKey = '';
+let rugCacheFit = 1;
 const progressBadge = document.querySelector('#roomProgress');
 let roomRequest = 0;
 let rugRequest = 0;
+let pictureRequest = 0;
+let pendingPictureAdds = 0;
 let pendingFrame = 0;
 function scheduleRender() {
   if (!pendingFrame) pendingFrame = requestAnimationFrame(() => {
@@ -55,11 +86,15 @@ const state = {
   floorMask: null,
   objectMask: null,
   windowMask: null,
+  wallMask: null,
+  ceilingMask: null,
+  doorMask: null,
   windowZones: [],
   floorHorizon: null,
   floorDirection: 0,
   detector: null,
   detectionId: 0,
+  lightingPending: false,
   mode: 'rug', // 'rug' or 'picture'
   editMode: 'move', // 'move', 'corners', 'protect', 'unprotect'
   selected: true,
@@ -254,6 +289,7 @@ function applyLanguage(lang) {
     }
   });
   updatePictureSlotsUI();
+  syncWallAngleUI();
   drawProducts();
   if (state.currentPresetId && ROOM_PRESETS[state.currentPresetId]) {
     const preset = ROOM_PRESETS[state.currentPresetId];
@@ -269,6 +305,17 @@ const loadImage = src => new Promise((resolve, reject) => {
   image.src = src;
 });
 
+function loadCachedImage(src) {
+  if (!src) return Promise.reject(new Error('Missing image source'));
+  if (imageCache.has(src)) return imageCache.get(src);
+  const promise = loadImage(src).catch(err => {
+    imageCache.delete(src);
+    throw err;
+  });
+  imageCache.set(src, promise);
+  return promise;
+}
+
 function getActivePicture() {
   if (!state.pictures.length) return null;
   const idx = Math.max(0, Math.min(state.pictures.length - 1, state.activePictureIndex));
@@ -279,24 +326,32 @@ function values() {
   return Object.fromEntries(controls.map(id => [id, Number(document.querySelector(`#${id}`).value)]));
 }
 
+let lastWallAngleSlider = '';
+let lastWallAngleOutput = '';
+
 function syncWallAngleUI(pic = getActivePicture()) {
   const slider = document.querySelector('#wallAngle');
   const output = document.querySelector('#wallAngleOutput');
   if (!slider || !output) return;
   if (!pic) {
-    slider.value = 0;
-    output.value = t('wallAngleAutoPrefix');
+    const nextOut = t('wallAngleAutoPrefix');
+    if (lastWallAngleSlider !== '0') { slider.value = 0; lastWallAngleSlider = '0'; }
+    if (lastWallAngleOutput !== nextOut) { output.value = nextOut; lastWallAngleOutput = nextOut; }
     return;
   }
   const autoYaw = Math.round(wallGeometryAt(pic.x).yaw);
   const activeYaw = pic.wallYaw !== null && pic.wallYaw !== undefined ? Math.round(pic.wallYaw) : autoYaw;
-  slider.value = activeYaw;
-  output.value = pic.wallYaw !== null && pic.wallYaw !== undefined
+  const nextSlider = String(activeYaw);
+  const nextOut = pic.wallYaw !== null && pic.wallYaw !== undefined
     ? `${activeYaw}°`
     : `${t('wallAngleAutoPrefix')} (${autoYaw}°)`;
+  if (lastWallAngleSlider !== nextSlider) { slider.value = activeYaw; lastWallAngleSlider = nextSlider; }
+  if (lastWallAngleOutput !== nextOut) { output.value = nextOut; lastWallAngleOutput = nextOut; }
 }
 
 function syncControlsFromActive() {
+  const rotationWrap = document.querySelector('#rotationWrap');
+  if (rotationWrap) rotationWrap.style.display = state.mode === 'rug' ? '' : 'none';
   if (state.mode === 'rug') {
     document.querySelector('#scale').value = state.scale;
     document.querySelector('#rotation').value = state.rotation;
@@ -306,8 +361,9 @@ function syncControlsFromActive() {
   } else {
     const pic = getActivePicture();
     if (pic) {
+      pic.rotation = 0;
       document.querySelector('#scale').value = pic.scale;
-      document.querySelector('#rotation').value = pic.rotation;
+      document.querySelector('#rotation').value = 0;
       document.querySelector('#perspective').value = pic.perspective;
       document.querySelector('#opacity').value = pic.opacity;
       document.querySelector('#shadow').value = pic.shadow;
@@ -317,20 +373,39 @@ function syncControlsFromActive() {
   updateOutputs();
 }
 
-function fitRoom(image) {
+function fitRoom(image, { skipRender = false } = {}) {
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   const maxDim = 2000;
   const ratio = Math.min(maxDim / Math.max(image.width, image.height), Math.max(1.25, dpr));
   canvas.width = Math.round(image.width * ratio);
   canvas.height = Math.round(image.height * ratio);
   canvas.style.aspectRatio = `${canvas.width} / ${canvas.height}`;
-  for (const layer of [productLayer, foregroundLayer, roomLayer, occlusionMask, furnitureMaskLayer, carpetMaskLayer, floorMaskLayer, windowMaskLayer, manualProtect, manualErase, effectiveFloor]) {
+  for (const layer of [productLayer, foregroundLayer, roomLayer, occlusionMask, furnitureMaskLayer, furnitureAoLayer, rugCacheLayer, carpetMaskLayer, floorMaskLayer, windowMaskLayer, manualProtect, manualErase, effectiveFloor]) {
     layer.width = canvas.width;
     layer.height = canvas.height;
   }
+  rugCacheKey = '';
+  rugCacheFit = 1;
+  maskVersion++;
   const roomContext = roomLayer.getContext('2d');
   roomContext.drawImage(image, 0, 0, canvas.width, canvas.height);
-  state.roomPixels = roomContext.getImageData(0, 0, canvas.width, canvas.height);
+  const roomPixels = roomContext.getImageData(0, 0, canvas.width, canvas.height);
+  state.roomPixels = roomPixels;
+  if (getCachedRugLighting(roomPixels)) {
+    state.lightingPending = false;
+  } else {
+    state.lightingPending = true;
+    createRugLightingAsync(roomPixels).then(() => {
+      if (state.roomPixels === roomPixels) {
+        state.lightingPending = false;
+        scheduleRender();
+      }
+    }).catch(() => {
+      if (state.roomPixels === roomPixels) {
+        state.lightingPending = false;
+      }
+    });
+  }
   state.placementMask = null;
   state.detectionId++;
   state.cancelDetection?.();
@@ -346,7 +421,7 @@ function fitRoom(image) {
     state.y = canvas.height * .8;
     state.cornerOffsets = Array.from({length:4}, () => ({x:0, y:0}));
   }
-  resetPlacement();
+  resetPlacement({ skipRender });
 }
 
 function maskToCanvas(mask, target, color = [255, 255, 255]) {
@@ -376,7 +451,7 @@ function wallBaseAt(x, radius = 24) {
 }
 
 function wallGeometryAt(x) {
-  return computeWallGeometryAt(x, canvas.width, canvas.height, state.sampleRoom, state.floorMask, state.floorHorizon, state.currentPresetId);
+  return computeWallGeometryAt(x, canvas.width, canvas.height, state.sampleRoom, state.floorMask, state.floorHorizon, state.currentPresetId, state.rugFloorHorizon, state.objectMask, state.wallMask, state.ceilingMask);
 }
 
 function rebuildOcclusionMask() {
@@ -388,6 +463,28 @@ function rebuildOcclusionMask() {
   occCtx.drawImage(manualErase, 0, 0);
   occCtx.globalCompositeOperation = 'source-over';
   occCtx.drawImage(manualProtect, 0, 0);
+
+  // Pre-blur dual-tier furniture ambient occlusion layer (tight leg contact + broad under-furniture canopy)
+  const aoCtx = furnitureAoLayer.getContext('2d');
+  aoCtx.clearRect(0, 0, canvas.width, canvas.height);
+  aoCtx.save();
+  if ('filter' in aoCtx) {
+    aoCtx.globalAlpha = 0.55;
+    aoCtx.filter = `blur(${Math.max(8, Math.round(canvas.width * 0.026))}px)`;
+    aoCtx.drawImage(occlusionMask, 0, Math.round(canvas.height * 0.005));
+    aoCtx.globalAlpha = 0.85;
+    aoCtx.filter = `blur(${Math.max(3, Math.round(canvas.width * 0.006))}px)`;
+    aoCtx.drawImage(occlusionMask, 0, 0);
+  } else {
+    aoCtx.drawImage(occlusionMask, 0, 0);
+  }
+  aoCtx.filter = 'none';
+  aoCtx.globalAlpha = 1;
+  aoCtx.globalCompositeOperation = 'source-in';
+  aoCtx.fillStyle = '#0c0a08';
+  aoCtx.fillRect(0, 0, canvas.width, canvas.height);
+  aoCtx.restore();
+
   // Erase can also restore floor incorrectly excluded by segmentation.
   const support = effectiveFloor.getContext('2d');
   support.clearRect(0, 0, canvas.width, canvas.height);
@@ -398,6 +495,20 @@ function rebuildOcclusionMask() {
   if (state.rugCarpetLayering === 'under') {
     occCtx.drawImage(carpetMaskLayer, 0, 0);
   }
+
+  // Pre-composite feathered foreground layer once per mask change (avoids per-frame full-canvas blur)
+  const fgCtx = foregroundLayer.getContext('2d');
+  fgCtx.clearRect(0, 0, canvas.width, canvas.height);
+  fgCtx.drawImage(roomLayer, 0, 0);
+  fgCtx.save();
+  fgCtx.globalCompositeOperation = 'destination-in';
+  if ('filter' in fgCtx) {
+    fgCtx.filter = 'blur(0.35px)';
+  }
+  fgCtx.drawImage(occlusionMask, 0, 0);
+  fgCtx.restore();
+
+  maskVersion++;
   if (!state.painting) updatePlacementMask();
 }
 
@@ -443,22 +554,30 @@ function applyDetection(result, preview = false) {
   const carpets = scaleMaskArray(result.carpets, srcW, srcH, canvas.width, canvas.height);
   const objects = scaleMaskArray(result.objects, srcW, srcH, canvas.width, canvas.height);
   const windows = result.windows ? scaleMaskArray(result.windows, srcW, srcH, canvas.width, canvas.height) : null;
+  const walls = result.walls ? scaleMaskArray(result.walls, srcW, srcH, canvas.width, canvas.height) : null;
+  const ceiling = result.ceiling ? scaleMaskArray(result.ceiling, srcW, srcH, canvas.width, canvas.height) : null;
+  const doors = result.doors ? scaleMaskArray(result.doors, srcW, srcH, canvas.width, canvas.height) : null;
   state.floorMask = mask;
   state.carpetMask = carpets;
   state.objectMask = objects;
   state.windowMask = windows;
+  state.wallMask = walls;
+  state.ceilingMask = ceiling;
+  state.doorMask = doors;
   state.floorHorizon = detectedHorizon(mask);
   maskToCanvas(mask, floorMaskLayer);
   maskToCanvas(objects, furnitureMaskLayer, [213, 45, 79]);
   maskToCanvas(carpets, carpetMaskLayer, [213, 45, 79]);
   if (windows) {
     maskToCanvas(windows, windowMaskLayer, [0, 150, 255]);
+  } else {
+    windowMaskLayer.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
   }
   rebuildOcclusionMask();
   const mayPlace = !state.placementTouched && !state.dragging && !state.rotating && state.dragCorner < 0;
   if (!state.currentPresetId && (mayPlace || state.cameraHeightCm !== null)) {
     const camera = estimateCamera({ roomPixels: state.roomPixels, floorMask: mask,
-      objects, carpets });
+      objects, carpets, wallMask: walls, ceilingMask: ceiling });
     state.rugFloorHorizon = camera.horizon;
     if (mayPlace) {
       state.floorDirection = camera.direction;
@@ -552,8 +671,12 @@ async function detectScene(useCache = false) {
     if (state.currentPresetId) presetMasks.set(state.currentPresetId, result);
     applyDetection(result);
     if (state.mode === 'picture') {
+      const placedSoFar = [];
       state.pictures.forEach(pic => {
-        if (!pic.placementTouched) placePictureOnClearWall(pic);
+        if (!pic.placementTouched) {
+          placePictureOnClearWall(pic, placedSoFar);
+          placedSoFar.push(pic);
+        }
       });
     }
     detectionStatus.textContent = state.mode === 'rug'
@@ -603,12 +726,36 @@ function applySampleOcclusionPreset() {
   state.floorHorizon = detectedHorizon(state.floorMask);
   document.querySelector('#detectionStatus').textContent = 'Living room preset loaded. Use Detect to run automatic analysis.';
 
-  // Glass openings are invalid placement surfaces and stay in windowMaskLayer & state.windowZones
+  // Structural & glazing exclusions: ceiling soffit, window headers, corner seam, vent, fireplace, sofa, windows & radiator
+  const ceilingSoffit = [[0, 0], [1200, 0], [1200, 195], [858, 242], [770, 246], [386, 210], [235, 185], [145, 125], [0, 125]];
+  const winHeader1 = [[386, 200], [770, 240], [770, 280], [386, 248]];
+  const winHeader2 = [[858, 185], [1162, 185], [1162, 235], [858, 242]];
+  const cornerSeam = [[148, 0], [164, 0], [164, 800], [148, 800]];
+  const backLeftCornerSeam = [[226, 0], [236, 0], [236, 800], [226, 800]];
+  const backRightCornerSeam = [[852, 0], [864, 0], [864, 800], [852, 800]];
+  const vent = [[0, 0], [84, 0], [84, 128], [0, 128]];
+  const fireplace = [[0, 608], [118, 608], [118, 800], [0, 800]];
+  const sofaBack = [[148, 425], [486, 425], [568, 494], [568, 800], [148, 800]];
   const win1 = [[386, 244], [770, 276], [765, 513], [386, 432]];
+  const radiator = [[770, 235], [858, 235], [858, 535], [770, 535]];
   const win2 = [[858, 226], [1162, 188], [1162, 570], [858, 514]];
-  state.windowZones = [win1, win2];
-  fillMaskPolygon(win1, windowMaskLayer, '#0096ff');
-  fillMaskPolygon(win2, windowMaskLayer, '#0096ff');
+  state.windowZones = [
+    ceilingSoffit,
+    winHeader1,
+    winHeader2,
+    cornerSeam,
+    backLeftCornerSeam,
+    backRightCornerSeam,
+    vent,
+    fireplace,
+    sofaBack,
+    win1,
+    radiator,
+    win2
+  ];
+  for (const poly of [ceilingSoffit, winHeader1, winHeader2, cornerSeam, backLeftCornerSeam, backRightCornerSeam, vent, fireplace, win1, radiator, win2]) {
+    fillMaskPolygon(poly, windowMaskLayer, '#0096ff');
+  }
 
   rebuildOcclusionMask();
 }
@@ -688,12 +835,16 @@ function autoAlignPictureToWall(announce = true) {
   if (announce) status.textContent = 'Picture aligned to the detected wall plane.';
 }
 
-function placePictureOnClearWall(pic = getActivePicture()) {
+function placePictureOnClearWall(pic = getActivePicture(), existingList = null) {
   if (!pic) return;
-  const rect = computePictureRect(pic);
+  pic.fit = 1;
+  const rect = computePictureRect(pic, { ignoreFit: true });
   const winData = windowMaskLayer.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
   const occData = occlusionMask.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
-  const otherPics = state.pictures.filter(p => p !== pic);
+  const otherPics = (existingList ?? state.pictures.filter(p => p !== pic)).map(p => ({
+    ...p,
+    rect: p.rect ?? computePictureRect(p)
+  }));
   const pos = findClearWallPosition({
     canvasWidth: canvas.width,
     canvasHeight: canvas.height,
@@ -701,17 +852,26 @@ function placePictureOnClearWall(pic = getActivePicture()) {
     isSampleRoom: state.sampleRoom,
     floorMask: state.floorMask,
     floorHorizon: state.floorHorizon,
+    cameraHorizon: state.rugFloorHorizon,
     windowZones: state.windowZones,
     windowMaskData: winData,
     occlusionMaskData: occData,
-    existingPictures: otherPics
+    existingPictures: otherPics,
+    product: pic.product,
+    presetId: state.currentPresetId,
+    wallMask: state.wallMask,
+    ceilingMask: state.ceilingMask,
+    doorMask: state.doorMask,
+    objectMask: state.objectMask
   });
   pic.x = pos.x;
   pic.y = pos.y;
   constrainPicturePosition(pic);
+  pic.rect = computePictureRect(pic);
 }
 
-function resetPlacement() {
+function resetPlacement(options = {}) {
+  const skipRender = Boolean(options && options.skipRender);
   state.selected = true;
   if (state.mode === 'rug') state.placementTouched = false;
 
@@ -726,22 +886,29 @@ function resetPlacement() {
     state.opacity = 100;
     state.shadow = 35;
     state.cornerOffsets = Array.from({length: 4}, () => ({x: 0, y: 0}));
-    constrainRugPosition();
+    if (!skipRender) constrainRugPosition();
   } else {
+    const placedSoFar = [];
     state.pictures.forEach(pic => {
       pic.scale = 100;
+      pic.fit = 1;
       pic.rotation = 0;
       pic.perspective = 100;
       pic.opacity = 96;
       pic.shadow = 35;
+      pic.wallYaw = null;
+      pic._lastAutoYaw = undefined;
       pic.cornerOffsets = Array.from({length: 4}, () => ({x: 0, y: 0}));
       pic.placementTouched = false;
-      placePictureOnClearWall(pic);
+      if (!skipRender) {
+        placePictureOnClearWall(pic, placedSoFar);
+        placedSoFar.push(pic);
+      }
     });
   }
 
   syncControlsFromActive();
-  render();
+  if (!skipRender) render();
 }
 
 function computeRugRect(x = state.x, y = state.y) {
@@ -781,12 +948,13 @@ function computeRugQuad(x = state.x, y = state.y) {
   return computeRugProjection(x, y)?.quad ?? null;
 }
 
-function computePictureRect(pic) {
+function computePictureRect(pic, { ignoreFit = false } = {}) {
   if (!pic || !pic.product || !pic.productImage) return null;
+  const fit = ignoreFit ? 1 : (pic.fit ?? 1);
   const dims = computeProductDimensions({
     mode: 'picture',
     product: pic.product,
-    scaleValue: pic.scale,
+    scaleValue: pic.scale * fit,
     perspectiveValue: pic.perspective,
     x: pic.x,
     y: pic.y,
@@ -795,7 +963,11 @@ function computePictureRect(pic) {
     isSampleRoom: state.sampleRoom,
     floorMask: state.floorMask,
     floorHorizon: state.floorHorizon,
-    presetId: state.currentPresetId
+    cameraHorizon: state.rugFloorHorizon,
+    presetId: state.currentPresetId,
+    objectMask: state.objectMask,
+    wallMask: state.wallMask,
+    ceilingMask: state.ceilingMask
   });
   if (!dims) return null;
   return {
@@ -822,6 +994,7 @@ function computePictureQuad(pic) {
     isSampleRoom: state.sampleRoom,
     floorMask: state.floorMask,
     floorHorizon: state.floorHorizon,
+    cameraHorizon: state.rugFloorHorizon,
     presetId: state.currentPresetId,
     wallYawOverride: pic.wallYaw ?? null
   });
@@ -879,40 +1052,116 @@ function drawImageQuad(image, quad, target = ctx) {
   }
 }
 
-function drawWallPictureShadow(quad, strength, yaw = 0) {
+function drawWallPictureShadow(quad, strength, yaw = 0, lightDir = [0, 1], targetCtx = ctx) {
   if (!quad || strength <= 0) return;
   const shadowAlpha = 0.35 * Math.max(0.1, strength);
-  
-  // Directional shadow: offset slightly opposite to wall angle, plus downward for ceiling light
-  const yawRad = (yaw || 0) * Math.PI / 180;
-  const offsetX = -Math.sin(yawRad) * 4 + 2;
-  const offsetY = Math.cos(yawRad) * 4 + 4;
 
-  ctx.save();
+  // Directional shadow combining wall angle with dominant room light direction
+  const yawRad = (yaw || 0) * Math.PI / 180;
+  const [ldx = 0, ldy = 1] = lightDir || [0, 1];
+  const scaleFactor = Math.max(0.6, canvas.width / 1200);
+  const offsetX = (-Math.sin(yawRad) * 4 + ldx * 6 + 1.5) * scaleFactor;
+  const offsetY = (Math.cos(yawRad) * 3.5 + Math.max(0.25, ldy) * 5) * scaleFactor;
+
+  const blur1 = Math.max(3, canvas.width * 0.007);
+  const blur2 = Math.max(1.2, canvas.width * 0.002);
+  const pad = Math.ceil(blur1 * 3);
+
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const pt of quad) {
+    for (const mul of [0.42, 1.5]) {
+      const sx = pt.x + offsetX * mul;
+      const sy = pt.y + offsetY * mul;
+      if (sx < minX) minX = sx;
+      if (sy < minY) minY = sy;
+      if (sx > maxX) maxX = sx;
+      if (sy > maxY) maxY = sy;
+    }
+  }
+
+  const cropX = Math.max(0, Math.floor(minX - pad));
+  const cropY = Math.max(0, Math.floor(minY - pad));
+  const cropRight = Math.min(canvas.width, Math.ceil(maxX + pad));
+  const cropBottom = Math.min(canvas.height, Math.ceil(maxY + pad));
+  const cropW = cropRight - cropX;
+  const cropH = cropBottom - cropY;
+  if (cropW <= 0 || cropH <= 0) return;
+
+  if (shadowScratch.width < cropW) shadowScratch.width = cropW;
+  if (shadowScratch.height < cropH) shadowScratch.height = cropH;
+  const sCtx = shadowScratch.getContext('2d');
+  sCtx.clearRect(0, 0, Math.min(shadowScratch.width, cropW + 4), Math.min(shadowScratch.height, cropH + 4));
+
+  sCtx.save();
 
   // Layer 1: Soft ambient wall occlusion shadow
-  ctx.filter = `blur(${Math.max(3, canvas.width * 0.007)}px)`;
-  ctx.fillStyle = `rgba(18, 16, 14, ${shadowAlpha * 0.65})`;
-  ctx.beginPath();
-  ctx.moveTo(quad[0].x + offsetX * 1.5, quad[0].y + offsetY * 1.5);
+  sCtx.filter = `blur(${blur1}px)`;
+  sCtx.fillStyle = `rgba(18, 16, 14, ${shadowAlpha * 0.65})`;
+  sCtx.beginPath();
+  sCtx.moveTo(quad[0].x + offsetX * 1.5 - cropX, quad[0].y + offsetY * 1.5 - cropY);
   for (let i = 1; i < quad.length; i++) {
-    ctx.lineTo(quad[i].x + offsetX * 1.5, quad[i].y + offsetY * 1.5);
+    sCtx.lineTo(quad[i].x + offsetX * 1.5 - cropX, quad[i].y + offsetY * 1.5 - cropY);
   }
-  ctx.closePath();
-  ctx.fill();
+  sCtx.closePath();
+  sCtx.fill();
 
-  // Layer 2: Crisp contact shadow right behind the frame bevel
-  ctx.filter = `blur(${Math.max(1.5, canvas.width * 0.0025)}px)`;
-  ctx.fillStyle = `rgba(12, 10, 8, ${shadowAlpha * 0.9})`;
-  ctx.beginPath();
-  ctx.moveTo(quad[0].x + offsetX * 0.6, quad[0].y + offsetY * 0.6);
+  // Layer 2: Tight wall-crease contact umbra right behind backQuad
+  sCtx.filter = `blur(${blur2}px)`;
+  sCtx.fillStyle = `rgba(10, 8, 6, ${shadowAlpha * 0.95})`;
+  sCtx.beginPath();
+  sCtx.moveTo(quad[0].x + offsetX * 0.42 - cropX, quad[0].y + offsetY * 0.45 - cropY);
   for (let i = 1; i < quad.length; i++) {
-    ctx.lineTo(quad[i].x + offsetX * 0.6, quad[i].y + offsetY * 0.6);
+    sCtx.lineTo(quad[i].x + offsetX * 0.42 - cropX, quad[i].y + offsetY * 0.45 - cropY);
   }
-  ctx.closePath();
-  ctx.fill();
+  sCtx.closePath();
+  sCtx.fill();
 
-  ctx.restore();
+  sCtx.restore();
+
+  targetCtx.drawImage(shadowScratch, 0, 0, cropW, cropH, cropX, cropY, cropW, cropH);
+}
+
+function getPictureCacheBounds(frameGeometry, strength, lightDir) {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const pt of frameGeometry.frontQuad) {
+    if (pt.x < minX) minX = pt.x;
+    if (pt.y < minY) minY = pt.y;
+    if (pt.x > maxX) maxX = pt.x;
+    if (pt.y > maxY) maxY = pt.y;
+  }
+  for (const pt of frameGeometry.backQuad) {
+    if (pt.x < minX) minX = pt.x;
+    if (pt.y < minY) minY = pt.y;
+    if (pt.x > maxX) maxX = pt.x;
+    if (pt.y > maxY) maxY = pt.y;
+  }
+  minX -= 4;
+  minY -= 4;
+  maxX += 4;
+  maxY += 4;
+  if (strength > 0) {
+    const yawRad = (frameGeometry.yaw || 0) * Math.PI / 180;
+    const [ldx = 0, ldy = 1] = lightDir || [0, 1];
+    const scaleFactor = Math.max(0.6, canvas.width / 1200);
+    const offsetX = (-Math.sin(yawRad) * 4 + ldx * 6 + 1.5) * scaleFactor;
+    const offsetY = (Math.cos(yawRad) * 3.5 + Math.max(0.25, ldy) * 5) * scaleFactor;
+    const pad = Math.ceil(Math.max(3, canvas.width * 0.007) * 3) + 2;
+    for (const pt of frameGeometry.backQuad) {
+      for (const mul of [0.42, 1.5]) {
+        const sx = pt.x + offsetX * mul;
+        const sy = pt.y + offsetY * mul;
+        if (sx - pad < minX) minX = sx - pad;
+        if (sy - pad < minY) minY = sy - pad;
+        if (sx + pad > maxX) maxX = sx + pad;
+        if (sy + pad > maxY) maxY = sy + pad;
+      }
+    }
+  }
+  const x = Math.max(0, Math.floor(minX));
+  const y = Math.max(0, Math.floor(minY));
+  const right = Math.min(canvas.width, Math.ceil(maxX));
+  const bottom = Math.min(canvas.height, Math.ceil(maxY));
+  return { x, y, width: right - x, height: bottom - y };
 }
 
 function applyRoomLighting(layerContext) {
@@ -934,12 +1183,6 @@ function applyRoomLighting(layerContext) {
 }
 
 function compositeForeground() {
-  const foregroundContext = foregroundLayer.getContext('2d');
-  foregroundContext.clearRect(0, 0, canvas.width, canvas.height);
-  foregroundContext.drawImage(roomLayer, 0, 0);
-  foregroundContext.globalCompositeOperation = 'destination-in';
-  foregroundContext.drawImage(occlusionMask, 0, 0);
-  foregroundContext.globalCompositeOperation = 'source-over';
   ctx.drawImage(foregroundLayer, 0, 0);
   if (state.editMode === 'protect' || state.editMode === 'unprotect') {
     ctx.save();
@@ -991,7 +1234,7 @@ function rotationHandle(quad, centerX, centerY) {
 }
 
 function drawRotationHandle(quad, centerX, centerY) {
-  if (!state.selected || state.editMode !== 'move' || state.exporting) return;
+  if (state.mode === 'picture' || !state.selected || state.editMode !== 'move' || state.exporting) return;
   const handle = rotationHandle(quad, centerX, centerY);
   if (!handle) return;
   ctx.save();
@@ -1026,53 +1269,157 @@ function render() {
   ctx.drawImage(state.room, 0, 0, canvas.width, canvas.height);
   if (state.comparing) return;
 
-  // 1. Render Rug (on floor plane)
+  // 1. Render Rug (on floor plane, cached when static during picture edits)
   const waitingForFloor = !state.floorMask && !progressBadge.hidden;
   document.querySelector('#downloadButton').disabled = waitingForFloor;
+  const light = state.roomPixels
+    ? (getCachedRugLighting(state.roomPixels) ?? fastAmbientLight(state.roomPixels))
+    : null;
   let projectionFit = 1;
   if (state.rugProduct && state.rugImage && !waitingForFloor) {
-    const projection = computeRugProjection();
-    if (projection) {
-      projectionFit = projection.fit;
-      drawRug(ctx, {
-        image: state.rugImage, quad: projection.quad, roomPixels: state.roomPixels,
-        floorMaskLayer: state.floorMask ? effectiveFloor : null,
-        opacity: state.opacity / 100, shadow: state.shadow / 100
-      });
+    const cornerKey = state.cornerOffsets.map(c => `${c.x},${c.y}`).join(';');
+    const nextRugKey = `${state.rugProduct.id}|${getObjectId(state.rugImage)}|${getObjectId(light)}|${state.x}|${state.y}|${state.scale}|${state.rotation}|${state.perspective}|${state.opacity}|${state.shadow}|${state.rugCarpetLayering}|${state.roomScale}|${state.floorDirection}|${state.rugFloorHorizon}|${state.floorMask ? 1 : 0}|${maskVersion}|${cornerKey}|${canvas.width}x${canvas.height}`;
+    if (rugCacheKey !== nextRugKey) {
+      const rugCtx = rugCacheLayer.getContext('2d');
+      rugCtx.clearRect(0, 0, rugCacheLayer.width, rugCacheLayer.height);
+      const projection = computeRugProjection();
+      if (projection) {
+        rugCacheFit = projection.fit;
+        drawRug(rugCtx, {
+          image: state.rugImage,
+          quad: projection.quad,
+          roomPixels: state.roomPixels,
+          floorMaskLayer: state.floorMask ? effectiveFloor : null,
+          furnitureAoLayer,
+          light,
+          opacity: state.opacity / 100,
+          shadow: state.shadow / 100
+        });
+      } else {
+        rugCacheFit = 1;
+      }
+      rugCacheKey = nextRugKey;
     }
+    projectionFit = rugCacheFit;
+    ctx.drawImage(rugCacheLayer, 0, 0);
   }
   scaleFitHint.hidden = !(hasReference() && projectionFit < 1);
 
-  // 2. Render Wall Pictures (up to 3)
+  // 2. Render Wall Pictures (up to 3, caching stationary pictures tightly)
+  const interactingPicIdx = (state.mode === 'picture' && (state.dragging || state.rotating || state.dragCorner >= 0))
+    ? state.activePictureIndex
+    : -1;
   for (let i = 0; i < state.pictures.length; i++) {
     const pic = state.pictures[i];
     if (!pic.product || !pic.productImage) continue;
-    const picQuad = computePictureQuad(pic);
-    if (!picQuad) continue;
 
-    const wallGeom = wallGeometryAt(pic.x);
-    drawWallPictureShadow(picQuad, pic.shadow / 100, wallGeom.yaw);
+    if (i === interactingPicIdx || state.exporting) {
+      pic._cacheKey = '';
+      const rect = computePictureRect(pic);
+      if (!rect) continue;
+      pic.rect = rect;
+      const frameGeometry = calculatePictureFrameGeometry({
+        product: pic.product,
+        rect,
+        scale: pic.scale,
+        rotation: pic.rotation,
+        x: pic.x,
+        y: pic.y,
+        cornerOffsets: pic.cornerOffsets,
+        canvasWidth: canvas.width,
+        canvasHeight: canvas.height,
+        isSampleRoom: state.sampleRoom,
+        floorMask: state.floorMask,
+        floorHorizon: state.floorHorizon,
+        cameraHorizon: state.rugFloorHorizon,
+        presetId: state.currentPresetId,
+        wallYawOverride: pic.wallYaw ?? null,
+        depthCm: 2.2
+      });
+      if (!frameGeometry) continue;
+      drawWallPictureShadow(
+        frameGeometry.backQuad,
+        pic.shadow / 100,
+        frameGeometry.yaw,
+        light?.lightDir
+      );
+      const frameColor = sampleFrameColor(pic.productImage);
+      drawWallPicture(ctx, {
+        image: pic.productImage,
+        quad: frameGeometry.frontQuad,
+        roomPixels: state.roomPixels,
+        light,
+        frameGeometry,
+        frameColor,
+        opacity: pic.opacity / 100
+      });
+      continue;
+    }
 
-    drawWallPicture(ctx, {
+    const picCornerKey = pic.cornerOffsets.map(c => `${c.x},${c.y}`).join(';');
+    const nextPicKey = `${pic.product.id}|${getObjectId(pic.productImage)}|${getObjectId(state.room)}|${getObjectId(state.roomPixels)}|${getObjectId(light)}|${pic.x}|${pic.y}|${pic.scale}|${pic.fit ?? 1}|${pic.rotation}|${pic.perspective}|${pic.opacity}|${pic.shadow}|${pic.wallYaw ?? 'auto'}|${state.currentPresetId ?? ''}|${state.sampleRoom ? 1 : 0}|${state.floorHorizon ?? ''}|${state.rugFloorHorizon ?? ''}|${state.floorMask ? 1 : 0}|${maskVersion}|${picCornerKey}|${canvas.width}x${canvas.height}`;
+    if (pic._cacheKey === nextPicKey && pic._cacheCanvas && pic._cacheBounds) {
+      if (pic._cacheBounds.width > 0 && pic._cacheBounds.height > 0) {
+        ctx.drawImage(pic._cacheCanvas, pic._cacheBounds.x, pic._cacheBounds.y);
+      }
+      continue;
+    }
+
+    const rect = computePictureRect(pic);
+    if (!rect) continue;
+    pic.rect = rect;
+
+    const frameGeometry = calculatePictureFrameGeometry({
+      product: pic.product,
+      rect,
+      scale: pic.scale,
+      rotation: pic.rotation,
+      x: pic.x,
+      y: pic.y,
+      cornerOffsets: pic.cornerOffsets,
+      canvasWidth: canvas.width,
+      canvasHeight: canvas.height,
+      isSampleRoom: state.sampleRoom,
+      floorMask: state.floorMask,
+      floorHorizon: state.floorHorizon,
+      cameraHorizon: state.rugFloorHorizon,
+      presetId: state.currentPresetId,
+      wallYawOverride: pic.wallYaw ?? null,
+      depthCm: 2.2
+    });
+    if (!frameGeometry) continue;
+
+    const bounds = getPictureCacheBounds(frameGeometry, pic.shadow / 100, light?.lightDir);
+    if (bounds.width <= 0 || bounds.height <= 0) continue;
+    if (!pic._cacheCanvas) pic._cacheCanvas = makeCanvas();
+    if (pic._cacheCanvas.width !== bounds.width) pic._cacheCanvas.width = bounds.width;
+    if (pic._cacheCanvas.height !== bounds.height) pic._cacheCanvas.height = bounds.height;
+    const cCtx = pic._cacheCanvas.getContext('2d');
+    cCtx.clearRect(0, 0, bounds.width, bounds.height);
+
+    const pCtx = productLayer.getContext('2d');
+    pCtx.clearRect(bounds.x, bounds.y, bounds.width, bounds.height);
+    drawWallPictureShadow(
+      frameGeometry.backQuad,
+      pic.shadow / 100,
+      frameGeometry.yaw,
+      light?.lightDir,
+      pCtx
+    );
+    const frameColor = sampleFrameColor(pic.productImage);
+    drawWallPicture(pCtx, {
       image: pic.productImage,
-      quad: picQuad,
+      quad: frameGeometry.frontQuad,
       roomPixels: state.roomPixels,
+      light,
+      frameGeometry,
+      frameColor,
       opacity: pic.opacity / 100
     });
-
-    ctx.save();
-    ctx.globalAlpha = pic.opacity / 100;
-
-    // Subtle 1px crisp frame border for realistic gallery mount
-    ctx.lineWidth = 1;
-    ctx.strokeStyle = 'rgba(0,0,0,0.22)';
-    ctx.beginPath();
-    ctx.moveTo(picQuad[0].x, picQuad[0].y);
-    for (let p = 1; p < picQuad.length; p++) ctx.lineTo(picQuad[p].x, picQuad[p].y);
-    ctx.closePath();
-    ctx.stroke();
-
-    ctx.restore();
+    cCtx.drawImage(productLayer, bounds.x, bounds.y, bounds.width, bounds.height, 0, 0, bounds.width, bounds.height);
+    pic._cacheBounds = bounds;
+    pic._cacheKey = nextPicKey;
+    ctx.drawImage(pic._cacheCanvas, bounds.x, bounds.y);
   }
 
   // 3. Composite foreground furniture / occluders (sofa, coffee table, manual protect)
@@ -1106,7 +1453,6 @@ function render() {
         const picQuad = computePictureQuad(activePic);
         if (picQuad) {
           drawCornerHandles(picQuad);
-          drawRotationHandle(picQuad, activePic.x, activePic.y);
         }
       }
     }
@@ -1150,36 +1496,43 @@ function updatePictureSlotsUI() {
 }
 
 async function addPicture(preferredProduct = null) {
-  if (state.pictures.length >= 3) return;
-  const pictureProducts = state.products.filter(p => p.mode === 'picture');
-  // Choose preferred, or next distinct SKU
-  const nextProduct = preferredProduct || pictureProducts[state.pictures.length % pictureProducts.length];
-  const nextImage = await loadImage(nextProduct.image);
+  if (state.pictures.length + pendingPictureAdds >= 3) return;
+  pendingPictureAdds++;
+  try {
+    const pictureProducts = state.products.filter(p => p.mode === 'picture');
+    const slotOffset = state.pictures.length + pendingPictureAdds - 1;
+    const nextProduct = preferredProduct || pictureProducts[slotOffset % pictureProducts.length];
+    const nextImage = await loadCachedImage(nextProduct.image);
+    if (state.pictures.length >= 3) return;
 
-  const newPic = {
-    id: `pic-${Date.now()}`,
-    product: nextProduct,
-    productImage: nextImage,
-    x: 600,
-    y: 300,
-    scale: 100,
-    rotation: 0,
-    perspective: 100,
-    opacity: 96,
-    shadow: 35,
-    wallYaw: null,
-    cornerOffsets: Array.from({length: 4}, () => ({x: 0, y: 0})),
-    placementTouched: false
-  };
+    const newPic = {
+      id: `pic-${Date.now()}`,
+      product: nextProduct,
+      productImage: nextImage,
+      x: 600,
+      y: 300,
+      scale: 100,
+      fit: 1,
+      rotation: 0,
+      perspective: 100,
+      opacity: 96,
+      shadow: 35,
+      wallYaw: null,
+      cornerOffsets: Array.from({length: 4}, () => ({x: 0, y: 0})),
+      placementTouched: false
+    };
 
-  placePictureOnClearWall(newPic);
-  state.pictures.push(newPic);
-  state.activePictureIndex = state.pictures.length - 1;
-  state.selected = true;
+    placePictureOnClearWall(newPic);
+    state.pictures.push(newPic);
+    state.activePictureIndex = state.pictures.length - 1;
+    state.selected = true;
 
-  updatePictureSlotsUI();
-  syncControlsFromActive();
-  render();
+    updatePictureSlotsUI();
+    syncControlsFromActive();
+    render();
+  } finally {
+    pendingPictureAdds = Math.max(0, pendingPictureAdds - 1);
+  }
 }
 
 function removeActivePicture() {
@@ -1196,8 +1549,8 @@ function removeActivePicture() {
 async function selectProduct(product) {
   if (state.mode === 'rug') {
     const id = ++rugRequest;
-    const image = await loadImage(product.image);
-    if (id !== rugRequest) return;
+    const image = await loadCachedImage(product.image);
+    if (id !== rugRequest || state.mode !== 'rug') return;
     state.rugProduct = product;
     state.rugImage = image;
     if (!state.placementTouched) constrainRugPosition();
@@ -1208,8 +1561,15 @@ async function selectProduct(product) {
       await addPicture(product);
       return;
     }
-    pic.product = product;
-    pic.productImage = await loadImage(product.image);
+    const id = ++pictureRequest;
+    const targetPic = pic;
+    const image = await loadCachedImage(product.image);
+    if (id !== pictureRequest || state.mode !== 'picture' || !state.pictures.includes(targetPic)) return;
+    targetPic.product = product;
+    targetPic.productImage = image;
+    targetPic.fit = 1;
+    constrainPicturePosition(targetPic);
+    syncWallAngleUI(targetPic);
     status.textContent = `${productName(product)} · ${product.widthCm} × ${product.heightCm} cm (${t('pictureSlotPrefix')} ${state.activePictureIndex + 1} / ${state.pictures.length})`;
   }
   state.selected = true;
@@ -1229,7 +1589,8 @@ async function drawProducts() {
     button.className = 'product';
     button.dataset.id = product.id;
     if (activeProduct && product.id === activeProduct.id) button.classList.add('selected');
-    button.innerHTML = `<img src="${product.image}" alt=""><strong>${productName(product)}</strong>`;
+    const thumbSrc = product.thumbnail || product.image;
+    button.innerHTML = `<img src="${thumbSrc}" alt="" loading="lazy" decoding="async"><strong>${productName(product)}</strong>`;
     button.addEventListener('click', () => selectProduct(product));
     root.append(button);
   }
@@ -1249,8 +1610,14 @@ async function setRoom(file) {
     state.floorMask = null;
     state.objectMask = null;
     state.windowMask = null;
+    state.wallMask = null;
+    state.ceilingMask = null;
+    state.doorMask = null;
     state.windowZones = [];
     state.floorHorizon = null;
+    state.pictures = [];
+    updatePictureSlotsUI();
+    windowMaskLayer.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
     fitRoom(state.room);
     emptyState.hidden = true;
     document.querySelector('#downloadButton').disabled = false;
@@ -1268,26 +1635,35 @@ const ROOM_PRESETS = {
     nameTr: 'Oturma odası',
     image: 'assets/sample-room.jpg',
     isSample: true,
-    rugInitial: { x: 0.73, y: 0.71, scale: 100, rotation: 0, perspective: 65 }
+    rugInitial: { x: 0.58, y: 0.72, scale: 100, rotation: 0, perspective: 65 }
   },
   dining: {
     id: 'dining',
     name: 'Dining room',
     nameTr: 'Yemek odası',
-    image: 'assets/room-dining.png',
+    image: 'assets/room-dining.webp',
     isSample: false,
     masks: {
       floor: 'assets/masks/dining-floor.png',
       objects: 'assets/masks/dining-objects.png',
       carpets: 'assets/masks/dining-carpets.png'
     },
+    windowZones: [
+      [[0, 0], [312, 0], [312, 800], [0, 800]],
+      [[762, 0], [964, 0], [964, 800], [762, 800]],
+      [[0, 0], [1200, 0], [1200, 84], [0, 84]],
+      [[555, 350], [725, 350], [725, 435], [555, 435]],
+      [[312, 425], [768, 425], [768, 800], [312, 800]],
+      [[960, 435], [1200, 435], [1200, 800], [960, 800]],
+      [[1185, 0], [1200, 0], [1200, 800], [1185, 800]]
+    ],
     rugInitial: { x: 0.50, y: 0.81, scale: 100, rotation: 0, perspective: 68 }
   },
   entryway: {
     id: 'entryway',
     name: 'Modern entryway',
     nameTr: 'Modern antre',
-    image: 'assets/room-entryway.png',
+    image: 'assets/room-entryway.webp',
     isSample: false,
     floorHorizonRatio: 0.49,
     masks: {
@@ -1295,7 +1671,15 @@ const ROOM_PRESETS = {
       objects: 'assets/masks/entryway-objects.png',
       carpets: 'assets/masks/entryway-carpets.png'
     },
-    rugInitial: { x: 0.49, y: 0.90, scale: 62, rotation: 0, perspective: 65 }
+    windowZones: [
+      [[0, 0], [1200, 0], [1200, 90], [0, 90]],
+      [[315, 0], [476, 0], [476, 800], [315, 800]],
+      [[476, 0], [750, 0], [750, 800], [476, 800]],
+      [[750, 0], [872, 0], [872, 760], [750, 760]],
+      [[866, 425], [930, 425], [930, 535], [866, 535]],
+      [[0, 620], [1200, 620], [1200, 800], [0, 800]]
+    ],
+    rugInitial: { x: 0.49, y: 0.89, scale: 74, rotation: 0, perspective: 65 }
   }
 };
 
@@ -1338,7 +1722,7 @@ async function loadBundledPresetMasks(preset, request) {
 async function loadPresetRoom(presetId = 'living') {
   const preset = ROOM_PRESETS[presetId] || ROOM_PRESETS.living;
   const request = ++roomRequest;
-  const image = await loadImage(preset.image);
+  const image = await loadCachedImage(preset.image);
   if (request !== roomRequest) return;
   state.currentPresetId = preset.id;
   state.room = image;
@@ -1346,10 +1730,14 @@ async function loadPresetRoom(presetId = 'living') {
   state.floorMask = null;
   state.objectMask = null;
   state.windowMask = null;
-  state.windowZones = [];
+  state.wallMask = null;
+  state.ceilingMask = null;
+  state.doorMask = null;
+  state.windowZones = preset.windowZones ? preset.windowZones.map(z => z.map(pt => [...pt])) : [];
   state.floorHorizon = null;
+  windowMaskLayer.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
 
-  fitRoom(state.room);
+  fitRoom(state.room, { skipRender: true });
 
   // Update room selector pills UI
   document.querySelectorAll('[data-room-preset]').forEach(btn => {
@@ -1390,8 +1778,13 @@ async function loadPresetRoom(presetId = 'living') {
     constrainRugPosition();
   }
   if (state.mode === 'picture') {
+    const placedSoFar = [];
     state.pictures.forEach(pic => {
-      placePictureOnClearWall(pic);
+      pic.rotation = 0;
+      pic.wallYaw = null;
+      pic.placementTouched = false;
+      placePictureOnClearWall(pic, placedSoFar);
+      placedSoFar.push(pic);
     });
   } else {
     state.pictures = [];
@@ -1412,20 +1805,23 @@ function pointer(event) {
   const box = canvas.getBoundingClientRect();
   const canvasAspect = canvas.width / canvas.height;
   const boxAspect = box.width / box.height;
+  const objectFit = getComputedStyle(canvas).objectFit;
 
   let renderWidth = box.width;
   let renderHeight = box.height;
   let offsetX = 0;
   let offsetY = 0;
 
-  if (boxAspect > canvasAspect + 0.001) {
-    // Pillarboxed: empty horizontal margins on left and right
-    renderWidth = box.height * canvasAspect;
-    offsetX = (box.width - renderWidth) / 2;
-  } else if (boxAspect < canvasAspect - 0.001) {
-    // Letterboxed: empty vertical margins on top and bottom
-    renderHeight = box.width / canvasAspect;
-    offsetY = (box.height - renderHeight) / 2;
+  if (objectFit === 'contain' || objectFit === 'scale-down') {
+    if (boxAspect > canvasAspect + 0.001) {
+      // Pillarboxed: empty horizontal margins on left and right
+      renderWidth = box.height * canvasAspect;
+      offsetX = (box.width - renderWidth) / 2;
+    } else if (boxAspect < canvasAspect - 0.001) {
+      // Letterboxed: empty vertical margins on top and bottom
+      renderHeight = box.width / canvasAspect;
+      offsetY = (box.height - renderHeight) / 2;
+    }
   }
 
   const clientX = event.clientX - box.left - offsetX;
@@ -1455,24 +1851,160 @@ function constrainRugPosition(previous = null) {
   state.y = pos.y;
 }
 
-function constrainPicturePosition(pic) {
-  const rect = computePictureRect(pic);
-  if (!rect) return;
-  const quad = computePictureQuad(pic);
-  const pos = constrainPosition({
-    mode: 'picture',
-    x: pic.x,
-    y: pic.y,
-    rect,
-    quad,
+function getOtherPictureBounds(pic) {
+  const pad = 8 * canvas.width / 1200;
+  const list = [];
+  for (const other of state.pictures) {
+    if (other === pic || !other.product || !other.productImage) continue;
+    const oRect = other.rect ?? computePictureRect(other);
+    if (!oRect) continue;
+    const fg = calculatePictureFrameGeometry({
+      product: other.product,
+      rect: oRect,
+      scale: other.scale,
+      rotation: other.rotation ?? 0,
+      x: other.x,
+      y: other.y,
+      cornerOffsets: other.cornerOffsets,
+      canvasWidth: canvas.width,
+      canvasHeight: canvas.height,
+      isSampleRoom: state.sampleRoom,
+      floorMask: state.floorMask,
+      floorHorizon: state.floorHorizon,
+      cameraHorizon: state.rugFloorHorizon,
+      presetId: state.currentPresetId,
+      wallYawOverride: other.wallYaw ?? null,
+      depthCm: 3.2
+    });
+    if (!fg) continue;
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const pt of [...fg.frontQuad, ...fg.backQuad]) {
+      if (pt.x < minX) minX = pt.x;
+      if (pt.x > maxX) maxX = pt.x;
+      if (pt.y < minY) minY = pt.y;
+      if (pt.y > maxY) maxY = pt.y;
+    }
+    list.push({ minX: minX - pad, maxX: maxX + pad, minY: minY - pad, maxY: maxY + pad });
+  }
+  return list;
+}
+
+function boundsOverlapAny(bounds, others) {
+  for (const ob of others) {
+    if (bounds.maxX > ob.minX && bounds.minX < ob.maxX && bounds.maxY > ob.minY && bounds.minY < ob.maxY) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function constrainPicturePosition(pic, previous = null, { fastDrag = false } = {}) {
+  const rawRect = computePictureRect(pic, { ignoreFit: true });
+  if (!rawRect) return;
+  const otherPictureBounds = getOtherPictureBounds(pic);
+  const shared = {
+    rotation: pic.rotation ?? 0,
     canvasWidth: canvas.width,
     canvasHeight: canvas.height,
+    isSampleRoom: state.sampleRoom,
     floorMask: state.floorMask,
     floorHorizon: state.floorHorizon,
-    windowZones: state.windowZones
+    cameraHorizon: state.rugFloorHorizon,
+    windowZones: state.windowZones,
+    previous,
+    presetId: state.currentPresetId,
+    wallYaw: pic.wallYaw ?? null,
+    product: pic.product,
+    otherPictureBounds,
+    objectMask: state.objectMask,
+    wallMask: state.wallMask,
+    ceilingMask: state.ceilingMask
+  };
+  if (fastDrag && pic.scale <= 100 && (pic.fit ?? 1) === 1) {
+    const reqX = pic.x;
+    const reqY = pic.y;
+    const pos = constrainPosition({
+      mode: 'picture',
+      x: reqX,
+      y: reqY,
+      rect: rawRect,
+      ...shared
+    });
+    const jumped = Math.abs(pos.x - reqX) > canvas.width * 0.08;
+    const reverted = Boolean(
+      previous &&
+      Math.hypot(pos.x - previous.x, pos.y - previous.y) < 1e-3 &&
+      Math.hypot(reqX - previous.x, reqY - previous.y) > 1e-3
+    );
+    const reqGeom = wallGeometryAt(reqX);
+    const posGeom = wallGeometryAt(pos.x);
+    const crossedNarrowPlane =
+      (reqGeom.wallId && posGeom.wallId && reqGeom.wallId !== posGeom.wallId) ||
+      (posGeom.planeMaxX != null && posGeom.planeMinX != null && (posGeom.planeMaxX - posGeom.planeMinX) < rawRect.width * 1.15);
+    let siblingCollision = false;
+    if (otherPictureBounds.length) {
+      const ratio = (rawRect.wallGeom?.scale > 0 && posGeom.scale > 0) ? posGeom.scale / rawRect.wallGeom.scale : 1;
+      const probeRect = ratio === 1 ? rawRect : { ...rawRect, width: rawRect.width * ratio, height: rawRect.height * ratio, wallGeom: posGeom };
+      const probeFg = calculatePictureFrameGeometry({
+        product: pic.product,
+        rect: probeRect,
+        scale: pic.scale,
+        rotation: pic.rotation ?? 0,
+        x: pos.x,
+        y: pos.y,
+        cornerOffsets: pic.cornerOffsets,
+        canvasWidth: canvas.width,
+        canvasHeight: canvas.height,
+        isSampleRoom: state.sampleRoom,
+        floorMask: state.floorMask,
+        floorHorizon: state.floorHorizon,
+        cameraHorizon: state.rugFloorHorizon,
+        presetId: state.currentPresetId,
+        wallYawOverride: pic.wallYaw ?? null,
+        depthCm: 3.2
+      });
+      if (probeFg) {
+        let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+        for (const pt of [...probeFg.frontQuad, ...probeFg.backQuad]) {
+          if (pt.x < minX) minX = pt.x;
+          if (pt.x > maxX) maxX = pt.x;
+          if (pt.y < minY) minY = pt.y;
+          if (pt.y > maxY) maxY = pt.y;
+        }
+        siblingCollision = boundsOverlapAny({ minX, maxX, minY, maxY }, otherPictureBounds);
+      }
+    }
+    if (jumped || reverted || crossedNarrowPlane || siblingCollision) {
+      const fitted = fitPictureToWall({
+        x: reqX,
+        y: reqY,
+        rawRect,
+        ...shared
+      });
+      if (siblingCollision || Math.abs(fitted.x - reqX) <= canvas.width * 0.08 || fitted.fit === 1) {
+        pic.x = fitted.x;
+        pic.y = fitted.y;
+        pic.fit = fitted.fit;
+        pic.rect = computePictureRect(pic);
+        return;
+      }
+    }
+    pic.x = pos.x;
+    pic.y = pos.y;
+    pic.fit = 1;
+    pic.rect = computePictureRect(pic);
+    return;
+  }
+  const fitted = fitPictureToWall({
+    x: pic.x,
+    y: pic.y,
+    rawRect,
+    ...shared
   });
-  pic.x = pos.x;
-  pic.y = pos.y;
+  pic.x = fitted.x;
+  pic.y = fitted.y;
+  pic.fit = fitted.fit;
+  pic.rect = computePictureRect(pic);
 }
 
 function cornerAt(point, quad) {
@@ -1659,21 +2191,10 @@ canvas.addEventListener('pointerdown', event => {
     return;
   }
 
-  // Picture mode: Check active picture handles first
+  // Picture mode: Check active picture corner handles (rotation handle suppressed for plumb wall pictures)
   const activePic = getActivePicture();
   if (activePic && state.selected) {
     const activeQuad = computePictureQuad(activePic);
-    if (state.editMode === 'move' && activeQuad) {
-      const handle = rotationHandle(activeQuad, activePic.x, activePic.y);
-      const hitRadius = 24 * canvas.width / box.width;
-      if (handle && Math.hypot(point.x - handle.x, point.y - handle.y) <= hitRadius) {
-        state.rotating = true;
-        state.rotationStartAngle = Math.atan2(point.y - activePic.y, point.x - activePic.x);
-        state.rotationStartValue = activePic.rotation;
-        canvas.setPointerCapture(event.pointerId);
-        return;
-      }
-    }
     const corner = (state.editMode === 'corners' && activeQuad) ? cornerAt(point, activeQuad) : -1;
     if (corner >= 0) {
       state.selected = true;
@@ -1768,7 +2289,8 @@ canvas.addEventListener('pointermove', event => {
       state.rotation = Math.round(degrees);
     } else {
       const pic = getActivePicture();
-      if (pic) pic.rotation = Math.round(degrees);
+      if (pic) pic.rotation = 0;
+      state.rotating = false;
     }
     syncControlsFromActive();
     scheduleRender();
@@ -1787,11 +2309,18 @@ canvas.addEventListener('pointermove', event => {
   } else {
     const pic = getActivePicture();
     if (pic) {
+      const previous = { x: pic.x, y: pic.y };
       pic.x = point.x - state.offsetX;
       pic.y = point.y - state.offsetY;
       pic.placementTouched = true;
-      constrainPicturePosition(pic);
-      if (pic.wallYaw === null || pic.wallYaw === undefined) syncWallAngleUI(pic);
+      constrainPicturePosition(pic, previous, { fastDrag: true });
+      if (pic.wallYaw === null || pic.wallYaw === undefined) {
+        const autoYaw = Math.round(wallGeometryAt(pic.x).yaw);
+        if (autoYaw !== pic._lastAutoYaw) {
+          pic._lastAutoYaw = autoYaw;
+          syncWallAngleUI(pic);
+        }
+      }
     }
   }
   scheduleRender();
@@ -1833,10 +2362,17 @@ for (const id of controls) {
       const pic = getActivePicture();
       if (pic) {
         pic.scale = v.scale;
-        pic.rotation = v.rotation;
+        pic.rotation = 0;
         pic.perspective = v.perspective;
         pic.opacity = v.opacity;
         pic.shadow = v.shadow;
+        if (id === 'rotation') {
+          document.querySelector('#rotation').value = 0;
+        }
+        if (id === 'scale') {
+          constrainPicturePosition(pic);
+          if (pic.wallYaw === null || pic.wallYaw === undefined) syncWallAngleUI(pic);
+        }
       }
     }
     updateOutputs();
@@ -1851,7 +2387,10 @@ document.querySelector('#brush').addEventListener('input', event => {
 document.querySelector('#wallAngle')?.addEventListener('input', event => {
   const pic = getActivePicture();
   if (!pic) return;
-  pic.wallYaw = Number(event.target.value);
+  const parsed = Number(event.target.value);
+  if (!Number.isFinite(parsed)) return;
+  pic.wallYaw = Math.max(-85, Math.min(85, parsed));
+  constrainPicturePosition(pic);
   syncWallAngleUI(pic);
   scheduleRender();
 });
@@ -1860,6 +2399,7 @@ document.querySelector('#wallAngleAutoBtn')?.addEventListener('click', () => {
   const pic = getActivePicture();
   if (!pic) return;
   pic.wallYaw = null;
+  constrainPicturePosition(pic);
   syncWallAngleUI(pic);
   render();
 });
@@ -1870,7 +2410,13 @@ document.querySelectorAll('[data-carpet-layer]').forEach(button => {
     state.rugCarpetLayering = button.dataset.carpetLayer;
     document.querySelectorAll('[data-carpet-layer]').forEach(b => b.classList.toggle('selected', b === button));
     rebuildOcclusionMask();
-    if (!state.placementTouched) constrainRugPosition();
+    if (!state.placementTouched) {
+      if (state.rugCarpetLayering === 'over') {
+        state.x = canvas.width * 0.5;
+        state.y = canvas.height * 0.78;
+      }
+      constrainRugPosition();
+    }
     render();
     status.textContent = state.rugCarpetLayering === 'over'
       ? 'Placed rug sits over existing room carpet'
@@ -1932,6 +2478,11 @@ document.querySelectorAll('[data-room-preset]').forEach(btn => {
 document.querySelector('#resetButton').addEventListener('click', resetPlacement);
 
 document.querySelector('#downloadButton').addEventListener('click', () => {
+  if (state.roomPixels && (state.lightingPending || !getCachedRugLighting(state.roomPixels))) {
+    const field = createRugLighting(state.roomPixels);
+    setCachedRugLighting(state.roomPixels, field);
+    state.lightingPending = false;
+  }
   const previousMode = state.editMode;
   state.editMode = 'move';
   state.exporting = true;
@@ -1948,6 +2499,11 @@ document.querySelector('#downloadButton').addEventListener('click', () => {
 document.querySelectorAll('[data-mode]').forEach(button => button.addEventListener('click', async () => {
   ++rugRequest;
   stopMeasuring();
+  state.dragging = false;
+  state.rotating = false;
+  state.dragCorner = -1;
+  state.lastPointer = null;
+  document.body.classList.remove('is-dragging');
   state.mode = button.dataset.mode;
   document.querySelector('#referenceBox').hidden = state.mode !== 'rug';
   state.selected = true;
@@ -1959,6 +2515,8 @@ document.querySelectorAll('[data-mode]').forEach(button => button.addEventListen
   document.querySelector('#rugLayeringWrap').style.display = state.mode === 'rug' ? '' : 'none';
   document.querySelector('#pictureManagerWrap').style.display = state.mode === 'picture' ? '' : 'none';
   document.querySelector('#wallAngleWrap').style.display = state.mode === 'picture' ? '' : 'none';
+  const rotationWrap = document.querySelector('#rotationWrap');
+  if (rotationWrap) rotationWrap.style.display = state.mode === 'rug' ? '' : 'none';
   const titleEl = document.querySelector('#productSectionTitle');
   titleEl.dataset.i18n = state.mode === 'rug' ? 'step2TitleRug' : 'step2TitlePicture';
   titleEl.textContent = state.mode === 'rug' ? t('step2TitleRug') : t('step2TitlePicture');
@@ -2021,7 +2579,7 @@ async function initialize() {
   const rugProducts = state.products.filter(p => p.mode === 'rug');
   if (rugProducts.length) {
     state.rugProduct = rugProducts[0];
-    state.rugImage = await loadImage(rugProducts[0].image);
+    state.rugImage = await loadCachedImage(rugProducts[0].image);
   }
 
   // Start with no wall pictures until user opens Wall picture mode

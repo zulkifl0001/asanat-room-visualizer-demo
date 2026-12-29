@@ -7,7 +7,8 @@
       "nameTr": "Anadolu Kırmızı 160x230",
       "widthCm": 160,
       "heightCm": 230,
-      "image": "assets/rug-photoreal-v1.png"
+      "image": "assets/rug-photoreal-v1.webp",
+      "thumbnail": "assets/thumbs/rug-red.webp"
     },
     {
       "id": "rug-blue",
@@ -16,7 +17,8 @@
       "nameTr": "İndigo Madalyon 120x180",
       "widthCm": 120,
       "heightCm": 180,
-      "image": "assets/rug-indigo-v1.png"
+      "image": "assets/rug-indigo-v1.webp",
+      "thumbnail": "assets/thumbs/rug-blue.webp"
     },
     {
       "id": "rug-neutral",
@@ -25,7 +27,8 @@
       "nameTr": "Anadolu Fildişi 200x300",
       "widthCm": 200,
       "heightCm": 300,
-      "image": "assets/rug-ivory-v1.png"
+      "image": "assets/rug-ivory-v1.webp",
+      "thumbnail": "assets/thumbs/rug-neutral.webp"
     },
     {
       "id": "picture-portrait",
@@ -34,7 +37,8 @@
       "nameTr": "Toprak & Altın 50x70",
       "widthCm": 50,
       "heightCm": 70,
-      "image": "assets/picture-portrait-v1.png"
+      "image": "assets/picture-portrait-v1.webp",
+      "thumbnail": "assets/thumbs/picture-portrait.webp"
     },
     {
       "id": "picture-wide",
@@ -43,7 +47,8 @@
       "nameTr": "Terrakota Ufuk 90x50",
       "widthCm": 90,
       "heightCm": 50,
-      "image": "assets/picture-wide-v1.png"
+      "image": "assets/picture-wide-v1.webp",
+      "thumbnail": "assets/thumbs/picture-wide.webp"
     },
     {
       "id": "picture-square",
@@ -52,7 +57,8 @@
       "nameTr": "Ege Motifi 60x60",
       "widthCm": 60,
       "heightCm": 60,
-      "image": "assets/picture-square-v1.png"
+      "image": "assets/picture-square-v1.webp",
+      "thumbnail": "assets/thumbs/picture-square.webp"
     }
   ]
 }

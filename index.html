@@ -100,9 +100,11 @@
         <span class="step">03</span>
         <h2 data-i18n="step3Title">Adjust</h2>
         <label><span data-i18n="sizeLabel">Size</span> <output id="scaleOutput">100%</output><input id="scale" type="range" min="30" max="220" value="100"></label>
-        <label><span data-i18n="rotationLabel">Rotation</span> <output id="rotationOutput">0°</output><input id="rotation" type="range" min="-180" max="180" value="0"></label>
+        <div id="rotationWrap">
+          <label><span data-i18n="rotationLabel">Rotation</span> <output id="rotationOutput">0°</output><input id="rotation" type="range" min="-180" max="180" value="0"></label>
+        </div>
         <div id="wallAngleWrap" style="display: none;">
-          <label><span data-i18n="wallAngleLabel">Wall angle</span> <output id="wallAngleOutput">Auto</output><input id="wallAngle" type="range" min="-75" max="75" value="0"></label>
+          <label><span data-i18n="wallAngleLabel">Wall angle</span> <output id="wallAngleOutput">Auto</output><input id="wallAngle" type="range" min="-85" max="85" value="0"></label>
           <button type="button" id="wallAngleAutoBtn" class="mini-btn" data-i18n="wallAngleAutoBtn">Auto wall angle</button>
         </div>
 

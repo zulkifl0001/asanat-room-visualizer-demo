@@ -1,4 +1,6 @@
 // Estimate a floor camera from visible support and straight edges on the ground.
+import { getWallPlanes } from './wall-geometry.mjs?v=36';
+
 const clamp = (value, lower, upper) => Math.max(lower, Math.min(upper, value));
 
 function supportAtHeight(floorMask, carpets, width, height) {
@@ -39,7 +41,22 @@ function groundVanishingX({ data, width, height }, floorMask, objects, carpets, 
       const gx = luminance(i + step) - luminance(i - step);
       const gy = luminance(i + step * width) - luminance(i - step * width);
       const intensity = Math.hypot(gx, gy);
-      if (intensity < 14) continue;
+      if (intensity < 9) continue;
+      // Reject broad cast sunbeam/shadow boundaries while preserving thin repeating plank lines.
+      const nx = gx / intensity;
+      const ny = gy / intensity;
+      const probeDist = Math.max(step * 4, Math.round(Math.min(width, height) * 0.015));
+      const px1 = clamp(Math.round(x + nx * probeDist), 0, width - 1);
+      const py1 = clamp(Math.round(y + ny * probeDist), 0, height - 1);
+      const px2 = clamp(Math.round(x - nx * probeDist), 0, width - 1);
+      const py2 = clamp(Math.round(y - ny * probeDist), 0, height - 1);
+      const i1 = py1 * width + px1;
+      const i2 = py2 * width + px2;
+      if (onFloor(i1) && onFloor(i2)) {
+        const lum1 = luminance(i1);
+        const lum2 = luminance(i2);
+        if (Math.abs(lum1 - lum2) > 45 && Math.max(lum1, lum2) >= 195) continue;
+      }
       const normal = Math.round(Math.atan2(gy, gx) / angleStep);
       for (let neighbor = -1; neighbor <= 1; neighbor++) {
         const angle = (normal + neighbor + 90) % 45;
@@ -60,7 +77,7 @@ function groundVanishingX({ data, width, height }, floorMask, objects, carpets, 
   const lines = [];
   for (const [angle, { cos, sin }] of angles.entries()) {
     for (const [offset, bin] of bins[angle].entries()) {
-      if (!bin || bin.hits < 11 || bin.end - bin.start < Math.min(width, height) * 0.17) continue;
+      if (!bin || bin.hits < 8 || bin.end - bin.start < Math.min(width, height) * 0.11) continue;
       const distance = (offset - offsetRange) * offsetStep;
       const horizonX = (distance - horizon * sin) / cos;
       if (horizonX < -width * 0.40 || horizonX > width * 1.40) continue;
@@ -94,7 +111,7 @@ function groundVanishingX({ data, width, height }, floorMask, objects, carpets, 
   return best;
 }
 
-export function estimateCamera({ roomPixels, floorMask = null, objects = null, carpets = null }) {
+export function estimateCamera({ roomPixels, floorMask = null, objects = null, carpets = null, wallMask = null, ceilingMask = null }) {
   const { width, height } = roomPixels;
   const fallback = { horizon: height * 0.40, direction: 0 };
   if (!floorMask) return fallback;
@@ -104,12 +121,66 @@ export function estimateCamera({ roomPixels, floorMask = null, objects = null, c
   const floorTop = floorTops[Math.floor(floorTops.length * 0.20)];
   const highAngle = clamp((0.52 - floorTop) / 0.38, 0, 1);
   // Furniture can hide the distant floor without moving the camera's horizon down.
-  const horizon = height * clamp(floorTop - 0.21 - 0.23 * highAngle, -0.44, 0.40);
+  const hasArchMasks = Boolean(wallMask && ceilingMask);
+  const maxHorizonRatio = hasArchMasks ? 0.50 : 0.40;
+  const horizonOffset = hasArchMasks ? 0.17 : 0.21;
+  let horizon = height * clamp(floorTop - horizonOffset - 0.23 * highAngle, -0.44, maxHorizonRatio);
+  const planes = hasArchMasks
+    ? getWallPlanes({
+        canvasWidth: width,
+        canvasHeight: height,
+        isSampleRoom: false,
+        floorMask,
+        floorHorizon: horizon,
+        cameraHorizon: horizon,
+        objectMask: objects,
+        wallMask,
+        ceilingMask
+      })
+    : null;
+  if (planes?.[0]?.horizonFromArch && Number.isFinite(planes[0].horizonRatio)) {
+    const archHorizon = planes[0].horizonRatio * height;
+    if (!(highAngle >= 0.15 && archHorizon > horizon + height * 0.10)) {
+      horizon = clamp(
+        archHorizon,
+        -0.44 * height,
+        Math.min(0.65 * height, floorTop * height - height * 0.04)
+      );
+    }
+  }
   const vanishing = groundVanishingX(roomPixels, floorMask, objects, carpets, horizon);
   const focalLength = Math.max(width, height) * 0.95;
   const pitch = Math.atan((height / 2 - horizon) / focalLength);
   const rawDirection = vanishing ? Math.atan((vanishing.x - width / 2) * Math.cos(pitch) / focalLength) * 180 / Math.PI : 0;
   // Printed carpet stripes can look like room edges. Give an uncertain estimate less influence.
-  const direction = clamp(rawDirection, -30, 30) * (vanishing?.confidence ?? 0);
+  let direction = clamp(rawDirection, -30, 30) * (vanishing?.confidence ?? 0);
+  if (planes) {
+    const spanOf = p => (p.snapMaxX - p.snapMinX) / Math.max(1, width);
+    const hasFrontalWall = planes.some(p => Math.abs(p.yaw) < 7 && spanOf(p) >= 0.30);
+    if (hasFrontalWall) {
+      return { horizon, direction: 0 };
+    }
+    const obliqueCandidates = planes
+      .filter(p => Math.abs(p.yaw) >= 10 && Math.abs(p.yaw) <= 45 && spanOf(p) >= 0.35)
+      .sort((a, b) => spanOf(b) - spanOf(a) || Math.abs(a.yaw) - Math.abs(b.yaw));
+    const symmetricCorner = obliqueCandidates.length >= 2 &&
+      obliqueCandidates[0].yaw * obliqueCandidates[1].yaw < 0 &&
+      Math.abs(obliqueCandidates[0].yaw) >= 38 &&
+      Math.abs(obliqueCandidates[1].yaw) >= 38 &&
+      Math.abs(spanOf(obliqueCandidates[0]) - spanOf(obliqueCandidates[1])) < 0.08;
+    const dominantBackWall = !symmetricCorner ? obliqueCandidates[0] : null;
+    if (dominantBackWall) {
+      const archPrior = clamp(-dominantBackWall.yaw, -28, 28);
+      const archWeight = spanOf(dominantBackWall) >= 0.45 ? 0.80 : 0.50;
+      if (!vanishing || Math.abs(direction) < 5 || (vanishing.confidence ?? 0) < 0.55 || direction * archPrior < 0) {
+        direction = archPrior;
+      } else {
+        direction = clamp((1 - archWeight) * direction + archWeight * archPrior, -28, 28);
+      }
+    } else if (Math.abs(direction) < 9) {
+      // Frontal/ambiguous scenes with SegFormer architectural masks should not tilt rugs from weak noisy floor edges.
+      direction = 0;
+    }
+  }
   return { horizon, direction };
 }
