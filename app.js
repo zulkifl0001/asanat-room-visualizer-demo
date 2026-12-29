@@ -1,4 +1,4 @@
-import {estimateCamera} from './scene-camera.mjs?v=37';
+import {estimateCamera} from './scene-camera.mjs?v=38';
 import {
   drawRug,
   drawWallPicture,
@@ -8,7 +8,7 @@ import {
   setCachedRugLighting,
   fastAmbientLight,
   sampleFrameColor
-} from './rug-renderer.mjs?v=37';
+} from './rug-renderer.mjs?v=38';
 import {
   floorCamera,
   floorPointAt,
@@ -21,13 +21,13 @@ import {
   calculateProductQuad,
   calculatePictureFrameGeometry,
   calculateRugProjection
-} from './wall-geometry.mjs?v=37';
+} from './wall-geometry.mjs?v=38';
 import {
   getPolygonBounds,
   findClearWallPosition,
   constrainPosition,
   fitPictureToWall
-} from './placement-controller.mjs?v=37';
+} from './placement-controller.mjs?v=38';
 
 const canvas = document.querySelector('#canvas');
 const ctx = canvas.getContext('2d');
@@ -1944,14 +1944,17 @@ function constrainPicturePosition(pic, previous = null, { fastDrag = false } = {
       rect: rawRect,
       ...shared
     });
-    const jumped = Math.abs(pos.x - reqX) > canvas.width * 0.08;
+    const reqGeom = wallGeometryAt(reqX);
+    const posGeom = wallGeometryAt(pos.x);
+    const samePlaneEdgeStop =
+      reqGeom.wallId && posGeom.wallId && reqGeom.wallId === posGeom.wallId &&
+      Math.abs(pos.x - reqX) <= Math.max(canvas.width * 0.08, rawRect.width * 0.55 + 16);
+    const jumped = Math.abs(pos.x - reqX) > canvas.width * 0.08 && !samePlaneEdgeStop;
     const reverted = Boolean(
       previous &&
       Math.hypot(pos.x - previous.x, pos.y - previous.y) < 1e-3 &&
       Math.hypot(reqX - previous.x, reqY - previous.y) > 1e-3
     );
-    const reqGeom = wallGeometryAt(reqX);
-    const posGeom = wallGeometryAt(pos.x);
     const crossedNarrowPlane =
       (reqGeom.wallId && posGeom.wallId && reqGeom.wallId !== posGeom.wallId) ||
       (posGeom.planeMaxX != null && posGeom.planeMinX != null && (posGeom.planeMaxX - posGeom.planeMinX) < rawRect.width * 1.15);
@@ -1975,7 +1978,10 @@ function constrainPicturePosition(pic, previous = null, { fastDrag = false } = {
         cameraHorizon: state.rugFloorHorizon,
         presetId: state.currentPresetId,
         wallYawOverride: pic.wallYaw ?? null,
-        depthCm: 3.2
+        depthCm: 3.2,
+        objectMask: state.objectMask,
+        wallMask: state.wallMask,
+        ceilingMask: state.ceilingMask
       });
       if (probeFg) {
         let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;

@@ -302,7 +302,10 @@ function computePictureFrameAt({
     cameraHorizon,
     presetId,
     wallYawOverride: effYaw,
-    depthCm: 3.2
+    depthCm: 3.2,
+    objectMask,
+    wallMask,
+    ceilingMask
   });
   const bounds = quadBounds([...fg.frontQuad, ...fg.backQuad]);
   return {
@@ -1324,8 +1327,28 @@ export function fitPictureToWall({
   });
   const anchorIsLocalPocket = isFrameValidAt(x, y, minRect) ||
     (isFrameValidAt(localMinPos.x, localMinPos.y, minRect) && Math.abs(localMinPos.x - x) <= maxJumpX);
-  const acceptsPosition = (px, py, rect) =>
-    isFrameValidAt(px, py, rect) && (!anchorIsLocalPocket || Math.abs(px - x) <= maxJumpX);
+  const anchorGeom = wallGeometryAt(
+    localMinPos.x, canvasWidth, canvasHeight, isSampleRoom, floorMask, floorHorizon, presetId, cameraHorizon, objectMask, wallMask, ceilingMask
+  );
+  const pathCrossesZone = (px, py, rect) => {
+    if (!scaledZones.length) return false;
+    const bx0 = Math.min(x, px);
+    const bx1 = Math.max(x, px);
+    const by0 = py - rect.height * 0.4;
+    const by1 = py + rect.height * 0.4;
+    return scaledZones.some(z => z.bounds.maxX > bx0 && z.bounds.minX < bx1 && z.bounds.maxY > by0 && z.bounds.minY < by1);
+  };
+  const acceptsPosition = (px, py, rect) => {
+    if (!isFrameValidAt(px, py, rect)) return false;
+    if (!anchorIsLocalPocket || Math.abs(px - x) <= maxJumpX) return true;
+    const candGeom = wallGeometryAt(
+      px, canvasWidth, canvasHeight, isSampleRoom, floorMask, floorHorizon, presetId, cameraHorizon, objectMask, wallMask, ceilingMask
+    );
+    const edgeStopReach = Math.max(maxJumpX, rect.width * 0.55 + margin + 12);
+    return candGeom.wallId === anchorGeom.wallId &&
+      Math.abs(px - x) <= edgeStopReach &&
+      !pathCrossesZone(px, py, rect);
+  };
 
   const fullPos = constrainPosition({
     mode: 'picture',
@@ -1344,7 +1367,10 @@ export function fitPictureToWall({
     previous,
     presetId,
     wallYaw,
-    product
+    product,
+    objectMask,
+    wallMask,
+    ceilingMask
   });
   if (acceptsPosition(fullPos.x, fullPos.y, resolvedRect)) {
     return { x: fullPos.x, y: fullPos.y, fit: 1 };
@@ -1380,7 +1406,10 @@ export function fitPictureToWall({
       previous,
       presetId,
       wallYaw,
-      product
+      product,
+      objectMask,
+      wallMask,
+      ceilingMask
     });
     if (acceptsPosition(pos.x, pos.y, midRect)) {
       bestFit = mid;
